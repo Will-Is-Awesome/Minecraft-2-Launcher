@@ -68,6 +68,40 @@ Generate it with the game's `desktop/launcher-release.mjs`, or with `tools/pack-
 
 Platforms are Node's `process.platform` (`win32`, `darwin`, `linux`) and `process.arch` (`x64`, `arm64`).
 
+## Shared runtime (launcher 0.5.0 and newer)
+
+A Block Haven build is mostly Electron: the game's own files are well under 1 MB, the rest of each 120–160 MB zip is the same Electron runtime. A version file can therefore also describe the game as a small `app` package plus the `runtime` it runs on:
+
+```json
+{
+  "runtime": {
+    "name": "electron",
+    "version": "45.6.1",
+    "packages": {
+      "win32-x64":    { "url": "https://github.com/electron/electron/releases/download/v45.6.1/electron-v45.6.1-win32-x64.zip", "sha256": "…" },
+      "darwin-arm64": { "url": "https://github.com/electron/electron/releases/download/v45.6.1/electron-v45.6.1-darwin-arm64.zip", "sha256": "…" },
+      "linux-x64":    { "url": "https://github.com/electron/electron/releases/download/v45.6.1/electron-v45.6.1-linux-x64.zip", "sha256": "…" }
+    },
+    "executable": {
+      "win32-x64": "electron.exe",
+      "darwin-arm64": "Electron.app/Contents/MacOS/Electron",
+      "linux-x64": "electron"
+    }
+  },
+  "app": { "url": "../packages/Blockhaven-2.4.0-app.zip", "sha256": "…", "size": 123, "path": "app.asar" }
+}
+```
+
+When both are present and `runtime` has a package and executable for this computer, the launcher:
+
+1. installs the runtime once into `<home>/runtimes/<name>-<version>-<platform>/`, shared by every version that names the same runtime;
+2. unpacks `app` into `<home>/versions/<id>/`;
+3. starts the game as `<runtime>/<executable> <version folder>/<app.path> <arguments>`.
+
+The runtime is removed with the last installed version that uses it, and fetched again if its folder goes missing. Every download is checked against its `sha256` as usual, and a version list on the web may only link to http(s) URLs.
+
+Keep `packages` and `launch` as well: launchers older than 0.5.0 ignore `runtime` and `app` and install the full package, and so does any launcher on a platform `runtime` doesn't list. The installed `version.json` records which way it went in `localInstall` (`{ "mode": "runtime", "runtime": "<id>", … }` or `{ "mode": "package" }`).
+
 ## Adding a build by hand
 
 ```bash

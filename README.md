@@ -3,7 +3,7 @@
 The desktop launcher for **Minecraft 2 "Block Haven"**. Like other modern game launchers, it lets players:
 
 - **Play** with one button. The selected version is downloaded and installed the first time.
-- **Install several game versions** side by side: releases, snapshots, betas and alphas. Downloads are checked with SHA-256, and the cached version list is used offline.
+- **Install several game versions** side by side: releases, snapshots, betas and alphas. Versions share one copy of the game runtime (Electron), so each new version is a few MB instead of a full build. Downloads are checked with SHA-256, and the cached version list is used offline.
 - **Manage installations** (profiles): name, icon, game version (a fixed version, "latest release" or "latest snapshot"), game folder, window size and fullscreen, memory, extra game arguments, environment variables, and mods on or off. Each installation keeps its own worlds, settings and mods.
 - **Manage mods** per installation: add `.bhmod` files, enable and disable, remove, and see the load order. The launcher checks game and mod-API compatibility, dependencies, incompatibilities and duplicates before launch. **Safe mode** starts without mods.
 - **Browse mods and modpacks** from the Blockhaven-Mods and Blockhaven-Modpacks repositories (or any other source). Install with one click: required dependencies come along, and the launcher picks the newest version the installation's game can run. Updates are offered on the Mods page.
@@ -82,7 +82,7 @@ logs/                     one log per game session
 | --- | --- |
 | `src/core/launcher.js` | Backend facade: versions, installs, mods, launching, events |
 | `src/core/versions.js` | Version manifest fetch, cache and resolution |
-| `src/core/installer.js` | Download, verify, unpack and remove versions |
+| `src/core/installer.js` | Download, verify, unpack and remove versions and their shared runtimes |
 | `src/core/profiles.js`, `settings.js` | Installations and settings (JSON files) |
 | `src/core/mods.js` | Mod discovery, validation, dependency resolution, `mods.json` |
 | `src/core/catalog.js` | Mod and modpack sources: fetch, cache, choose versions, verified downloads |

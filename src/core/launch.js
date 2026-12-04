@@ -78,11 +78,21 @@ function resolveExecutable(launch, versionDir, platform = process.platform, arch
   return { command: full, viaLauncherNode: false };
 }
 
+// A path that must stay inside `dir`.
+function inside(dir, rel, what) {
+  const full = path.resolve(dir, rel);
+  const relCheck = path.relative(dir, full);
+  if (!rel || relCheck.startsWith('..') || path.isAbsolute(relCheck)) throw new Error(`${what} escapes its folder`);
+  return full;
+}
+
 /**
  * Build the full launch plan without starting anything (also used by tests and
- * the "show command" button).
+ * the "show command" button). `runtimeDir` is the shared runtime's folder for
+ * versions installed on one (versionJson.localInstall.mode === 'runtime'); the
+ * game is then started as `<runtime executable> <version folder>/<app> <arguments>`.
  */
-function buildLaunchPlan({ versionJson, versionDir, profile, gameDir, settings, modsManifest, safeMode, launcherVersion }) {
+function buildLaunchPlan({ versionJson, versionDir, runtimeDir, profile, gameDir, settings, modsManifest, safeMode, launcherVersion }) {
   const launch = versionJson.launch;
   const vars = {
     version_id: versionJson.id,
@@ -104,8 +114,14 @@ function buildLaunchPlan({ versionJson, versionDir, profile, gameDir, settings, 
     mods: Boolean(modsManifest) && !safeMode,
     safe_mode: Boolean(safeMode),
   };
-  const exe = resolveExecutable(launch, versionDir);
+  const local = versionJson.localInstall;
+  const onRuntime = Boolean(local && local.mode === 'runtime');
+  if (onRuntime && !runtimeDir) throw new Error(`Version ${versionJson.id} needs its runtime folder to start`);
+  const exe = onRuntime
+    ? { command: inside(runtimeDir, local.runtimeExecutable, 'The runtime executable'), viaLauncherNode: false }
+    : resolveExecutable(launch, versionDir);
   const args = [];
+  if (onRuntime) args.push(inside(versionDir, local.app, 'The game files path'));
   if (exe.viaLauncherNode) {
     if (!launch.script) throw new Error('launch.script is required with ${launcher_node}');
     args.push(path.resolve(versionDir, launch.script));

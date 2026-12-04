@@ -372,7 +372,13 @@ class Launcher extends EventEmitter {
       modsManifest = this.mods.writeLaunchManifest(gameDir, loadable, { gameVersion: versionId, modApi: versionJson.modApi });
     }
 
-    const plan = buildLaunchPlan({ versionJson, versionDir, profile, gameDir, settings, modsManifest, safeMode, launcherVersion: this.launcherVersion });
+    const local = versionJson.localInstall;
+    let runtimeDir = null;
+    if (local && local.mode === 'runtime') {
+      await this.installer.ensureRuntimeFor(versionJson, { onProgress: (p) => this.emit('progress', { versionId, ...p }) });
+      runtimeDir = this.paths.runtimeDir(local.runtime);
+    }
+    const plan = buildLaunchPlan({ versionJson, versionDir, runtimeDir, profile, gameDir, settings, modsManifest, safeMode, launcherVersion: this.launcherVersion });
     const runId = this.nextRunId++;
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const logFile = path.join(this.paths.logs, `${stamp}-${profile.id}.log`);
