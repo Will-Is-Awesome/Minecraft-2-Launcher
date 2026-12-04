@@ -1,0 +1,33 @@
+{
+  "name": "blockhaven-launcher",
+  "productName": "Block Haven Launcher",
+  "version": "0.1.0",
+  "description": "Launcher for Minecraft 2 \"Block Haven\": manage game versions, installations (profiles) and mods.",
+  "main": "src/main/main.js",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dev": "node tools/build-dev-repo.js && electron . --dev",
+    "dev:repo": "node tools/build-dev-repo.js",
+    "pack-version": "node tools/pack-version.js",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "semver": "^7.6.3"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.blockhaven.launcher",
+    "productName": "Block Haven Launcher",
+    "files": ["src/**/*", "package.json"],
+    "win": { "target": "nsis" },
+    "mac": { "target": "dmg", "category": "public.app-category.games" },
+    "linux": { "target": ["AppImage", "deb"], "category": "Game" }
+  }
+}

@@ -1,0 +1,66 @@
+#!/usr/bin/env node
+'use strict';
+// Build a local version repository full of sample "game" versions so the
+// launcher can be developed and tested before real Block Haven builds exist.
+//
+//   npm run dev:repo   -> ./dev-repo/version_manifest.json
+//
+// `npm run dev` builds this and starts the launcher pointed at it.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const AdmZip = require('adm-zip');
+const { packVersion } = require('./pack-version');
+
+const root = path.join(__dirname, '..');
+const repo = path.join(root, 'dev-repo');
+const gameSrc = path.join(root, 'dev', 'sample-game', 'game.js');
+
+const SAMPLE_VERSIONS = [
+  { id: '0.0.5-alpha', type: 'alpha', modApi: null, date: '2026-06-01', changelog: 'First playable alpha. No mod support.' },
+  { id: '0.1.0', type: 'release', modApi: '1.0.0', date: '2026-08-01', changelog: 'First release. Adds mod support (mod API 1.0): data-driven blocks, items and recipes.' },
+  { id: '0.2.0', type: 'release', modApi: '1.1.0', date: '2026-10-15', changelog: 'Caves update. Mod API 1.1 adds custom biomes.' },
+  { id: '0.3.0-snap.1', type: 'snapshot', modApi: '1.1.0', date: '2026-11-20', changelog: 'Snapshot: early sky islands.' },
+];
+
+function build() {
+  fs.rmSync(repo, { recursive: true, force: true });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bh-dev-'));
+  for (const v of SAMPLE_VERSIONS) {
+    const src = path.join(tmp, v.id);
+    fs.mkdirSync(src, { recursive: true });
+    fs.copyFileSync(gameSrc, path.join(src, 'game.js'));
+    fs.writeFileSync(path.join(src, 'build-info.json'), JSON.stringify({ version: v.id, modApi: v.modApi }, null, 2));
+    packVersion({
+      src, repo, id: v.id, type: v.type, modApi: v.modApi,
+      executable: '${launcher_node}', script: 'game.js',
+      changelog: v.changelog, releaseTime: new Date(v.date).toISOString(),
+    });
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+
+  // Sample mods to try the Mods tab with.
+  const modsOut = path.join(repo, 'sample-mods');
+  fs.mkdirSync(modsOut, { recursive: true });
+  const mods = [
+    { id: 'more_ores', name: 'More Ores', version: '1.2.0', gameVersions: '>=0.1.0', modApi: '^1.0.0', description: 'Adds ruby ore and rubies.',
+      content: { blocks: { ruby_ore: { name: 'Ruby Ore', texture: '#9b3b4a', hardness: 3, tool: 'pickaxe', tier: 2, drops: 'more_ores:ruby' } }, items: { ruby: { name: 'Ruby', texture: '#d23c50' } }, ores: [{ block: 'more_ores:ruby_ore', veinsPerChunk: 3, minY: 4, maxY: 40, size: 4 }] } },
+    { id: 'ore_tools', name: 'Ore Tools', version: '0.4.1', gameVersions: '>=0.1.0', modApi: '^1.0.0', dependencies: { more_ores: '^1.0.0' }, description: 'Tools made from More Ores materials. Requires More Ores.',
+      content: { items: { ruby_pickaxe: { name: 'Ruby Pickaxe', texture: '#d23c50', tool: { type: 'pickaxe', tier: 3, speed: 10, durability: 900 } } }, recipes: [{ output: ['ore_tools:ruby_pickaxe', 1], inputs: [['more_ores:ruby', 3], ['STICK', 2]] }] } },
+    { id: 'sky_biomes', name: 'Sky Biomes', version: '2.0.0', gameVersions: '>=0.2.0', modApi: '^1.1.0', description: 'Floating biomes. Needs mod API 1.1 (game 0.2.0+).',
+      content: { blocks: { cloud: { name: 'Cloud', texture: '#f4f7fb', hardness: 0.2, transparent: true } } } },
+  ];
+  for (const m of mods) {
+    const zip = new AdmZip();
+    const { content, ...fields } = m;
+    zip.addFile('blockhaven.mod.json', Buffer.from(JSON.stringify({ schemaVersion: 1, ...fields, authors: ['Block Haven Team'], license: 'MIT', entrypoints: { content: 'content.json' } }, null, 2)));
+    zip.addFile('content.json', Buffer.from(JSON.stringify(content, null, 2)));
+    zip.writeZip(path.join(modsOut, `${m.id}-${m.version}.bhmod`));
+  }
+  console.log(`Dev version repository written to ${repo}`);
+  console.log(`Version source: ${path.join(repo, 'version_manifest.json')}`);
+  return path.join(repo, 'version_manifest.json');
+}
+
+if (require.main === module) build();
+module.exports = { build, SAMPLE_VERSIONS };

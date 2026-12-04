@@ -1,1 +1,80 @@
-# Minecraft-2-Launcher
+# Block Haven Launcher
+
+The desktop launcher for **Minecraft 2 "Block Haven"**. Like other modern game launchers, it lets players:
+
+- **Play** with one button. The selected version is downloaded and installed the first time.
+- **Install several game versions** side by side: releases, snapshots, betas and alphas. Downloads are checked with SHA-256, and the cached version list is used offline.
+- **Manage installations** (profiles): name, icon, game version (a fixed version, "latest release" or "latest snapshot"), game folder, window size and fullscreen, memory, extra game arguments, environment variables, and mods on or off. Each installation keeps its own worlds, settings and mods.
+- **Manage mods** per installation: add `.bhmod` files, enable and disable, remove, and see the load order. The launcher checks game and mod-API compatibility, dependencies, incompatibilities and duplicates before launch. **Safe mode** starts without mods.
+- See the game's output in a **console**, with logs saved to disk, and stop a running game.
+- Change **settings**: player name, version source, which version types are shown, and what the launcher does after the game starts.
+
+Built with Electron. The backend (`src/core/`) has no Electron dependency and is covered by tests.
+
+## Run it
+
+```bash
+npm install
+npm run dev     # builds a local repository of sample versions and starts the launcher in dev mode
+npm start       # starts the launcher normally
+npm test        # backend tests
+npm run dist    # installers via electron-builder (Windows NSIS, macOS DMG, Linux AppImage/deb)
+```
+
+Dev mode keeps its data in `.dev-home/` and points at `dev-repo/`. That repo holds four stand-in "versions" (a small Node script that follows the launch contract) and three sample mods in `dev-repo/sample-mods/`, so the whole launcher can be tried without a real game build.
+
+### With the real game
+
+In the `Minecraft-2` repo:
+
+```bash
+npm run build:linux                      # or build:win / build:mac / build:all
+node desktop/launcher-release.mjs        # -> dist/launcher/version_manifest.json
+```
+
+Then in the launcher, open **Settings → Version source** and choose `Minecraft-2/dist/launcher/version_manifest.json` (or the URL where that folder is hosted). The game's GitHub Actions workflow uploads the same folder as the `Blockhaven-launcher-repository` artifact.
+
+## Where things live
+
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Launcher data | `%APPDATA%\.blockhaven` | `~/Library/Application Support/blockhaven` | `~/.local/share/blockhaven` |
+
+Set `BLOCKHAVEN_HOME` to use another folder. Inside it:
+
+```
+settings.json, profiles.json
+versions/<id>/            installed game versions
+instances/<profile id>/   default game folder per installation: data/ (saves), mods/, .launcher/
+cache/                    version list, version files, downloads
+logs/                     one log per game session
+```
+
+## Docs
+
+- [docs/version-format.md](docs/version-format.md): the version manifest and version files (how to publish game versions)
+- [docs/launch-contract.md](docs/launch-contract.md): the arguments and environment the game is started with
+- Mods: see the `Minecraft-2-Modding-Support` repo
+
+## Code layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/core/launcher.js` | Backend facade: versions, installs, mods, launching, events |
+| `src/core/versions.js` | Version manifest fetch, cache and resolution |
+| `src/core/installer.js` | Download, verify, unpack and remove versions |
+| `src/core/profiles.js`, `settings.js` | Installations and settings (JSON files) |
+| `src/core/mods.js` | Mod discovery, validation, dependency resolution, `mods.json` |
+| `src/core/launch.js` | Command-line building and process start |
+| `src/core/download.js`, `zip.js`, `store.js`, `paths.js` | Helpers |
+| `src/main/` | Electron main process and preload (IPC bridge) |
+| `src/renderer/` | UI (plain HTML/CSS/JS) |
+| `tools/pack-version.js` | Add a build to a version repository |
+| `tools/build-dev-repo.js`, `dev/sample-game/` | Local sample versions for development |
+
+## Not done yet
+
+- Accounts and online sign-in. The player name is a plain setting for now.
+- Launcher self-update and a hosted default version source. The version source must be set in Settings until releases are hosted.
+- A mod browser and downloads from a mod index (see the modding roadmap).
+- Code signing for installers.

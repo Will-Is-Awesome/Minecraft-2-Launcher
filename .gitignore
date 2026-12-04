@@ -1,0 +1,5 @@
+node_modules/
+dist/
+dev-repo/
+.dev-home/
+*.log
