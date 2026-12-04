@@ -15,7 +15,8 @@ const pkg = require('../../package.json');
 
 const launcher = new Launcher({ launcherVersion: pkg.version });
 
-if (DEV && !launcher.settings.get().manifestUrl) {
+// Dev mode installs from the local dev repo unless the version source was changed.
+if (DEV && launcher.settings.get().manifestUrl === require('../core/settings').DEFAULT_SETTINGS.manifestUrl) {
   const devManifest = path.join(__dirname, '..', '..', 'dev-repo', 'version_manifest.json');
   if (fs.existsSync(devManifest)) launcher.settings.update({ manifestUrl: devManifest });
 }

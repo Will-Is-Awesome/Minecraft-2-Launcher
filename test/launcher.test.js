@@ -39,6 +39,7 @@ test('lists versions from the manifest, newest first', async () => {
 
 test('missing version source is reported, not thrown', async () => {
   const l = new Launcher({ home: tmpDir() });
+  l.settings.update({ manifestUrl: '' });
   const r = await l.listVersions();
   assert.match(r.error, /No version source/);
 });

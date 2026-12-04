@@ -6,6 +6,7 @@ const semver = require('semver');
 const { downloadFile, resolveRef } = require('./download');
 const { extractZip, withoutAsar } = require('./zip');
 const { writeJson } = require('./store');
+const { checkRemoteRef } = require('./versions');
 
 function platformKeys(platform = process.platform, arch = process.arch) {
   return [`${platform}-${arch}`, platform, 'any'];
@@ -51,7 +52,8 @@ class Installer {
       if (!picked) throw new Error(`Version ${id} is not available for ${process.platform}-${process.arch}`);
       const { pkg } = picked;
       if (!pkg.sha256) throw new Error(`Version ${id} package has no sha256; refusing to install an unverified download`);
-      const ref = resolveRef(vj._source || this.versions.manifestUrl(), pkg.url);
+      const source = vj._source || this.versions.manifestUrl();
+      const ref = checkRemoteRef(source, resolveRef(source, pkg.url), `Version ${id}'s download`);
       const archive = path.join(this.paths.downloads, `${pkg.sha256}.zip`);
       onProgress({ phase: 'downloading', received: 0, total: pkg.size || 0 });
       await downloadFile(ref, archive, {

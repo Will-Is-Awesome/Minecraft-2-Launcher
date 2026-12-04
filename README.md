@@ -27,14 +27,16 @@ Dev mode keeps its data in `.dev-home/` and points at `dev-repo/`. That repo hol
 
 ### With the real game
 
-In the `Minecraft-2` repo:
+Out of the box, the launcher lists the game versions published in the `Minecraft-2` repo: the version list in its [`releases/`](https://github.com/Will-Is-Awesome/Minecraft-2/tree/main/releases) folder, with the builds on its GitHub Releases. Pushing a version tag there (for example `v2.4.0`) builds and publishes that version; see that folder's README.
+
+To try a build you haven't published, make a self-hosted version folder in the `Minecraft-2` repo:
 
 ```bash
 npm run build:linux                      # or build:win / build:mac / build:all
 node desktop/launcher-release.mjs        # -> dist/launcher/version_manifest.json
 ```
 
-Then in the launcher, open **Settings → Version source** and choose `Minecraft-2/dist/launcher/version_manifest.json` (or the URL where that folder is hosted). The game's GitHub Actions workflow uploads the same folder as the `Blockhaven-launcher-repository` artifact.
+Then in the launcher, open **Settings → Version source** and choose `Minecraft-2/dist/launcher/version_manifest.json` (or the URL where that folder is hosted). To go back to the published versions, set it back to `https://raw.githubusercontent.com/Will-Is-Awesome/Minecraft-2/main/releases/version_manifest.json`.
 
 ## Where things live
 
@@ -81,6 +83,6 @@ logs/                     one log per game session
 ## Not done yet
 
 - Accounts and online sign-in. The player name is a plain setting for now.
-- Launcher self-update and a hosted default version source. The version source must be set in Settings until releases are hosted.
+- Launcher self-update.
 - Signed catalogs. Downloads are checked against the catalog's sha256, and catalogs must come over https, but they aren't signed yet.
 - Code signing for installers.

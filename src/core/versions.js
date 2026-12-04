@@ -22,6 +22,12 @@ function validateManifest(m) {
   return m;
 }
 
+// A version source on the web may only point at the web, never at files on this computer.
+function checkRemoteRef(sourceUrl, ref, what) {
+  if (/^https?:\/\//i.test(sourceUrl) && !/^https?:\/\//i.test(ref)) throw new Error(`${what} must be an http(s) link: ${ref}`);
+  return ref;
+}
+
 function validateVersionJson(v, expectedId) {
   if (!v || typeof v !== 'object') throw new Error('Version file is not an object');
   if (v.schemaVersion !== 1) throw new Error(`Unsupported version schemaVersion: ${v.schemaVersion}`);
@@ -45,7 +51,7 @@ class Versions {
   async refresh() {
     const url = this.manifestUrl();
     if (!url) {
-      return { manifest: { schemaVersion: 1, latest: {}, versions: [] }, offline: false, error: 'No version source configured. Set one in Settings.' };
+      return { manifest: { schemaVersion: 1, latest: {}, versions: [] }, offline: false, error: 'No version source is set. Set one in Settings.' };
     }
     try {
       const manifest = validateManifest(await fetchJson(url));
@@ -53,8 +59,10 @@ class Versions {
       return { manifest, offline: false };
     } catch (err) {
       const cached = readJson(this.paths.manifestCache, null);
-      if (cached && cached.url === url) return { manifest: cached.manifest, offline: true, error: err.message };
-      return { manifest: { schemaVersion: 1, latest: {}, versions: [] }, offline: true, error: err.message };
+      // A 404 means the source is reachable but has no version list (nothing published yet, or a wrong address).
+      const message = /^HTTP 404 /.test(err.message) ? `The version source has no version list yet (${err.message})` : err.message;
+      if (cached && cached.url === url) return { manifest: cached.manifest, offline: true, error: message };
+      return { manifest: { schemaVersion: 1, latest: {}, versions: [] }, offline: !/^HTTP 404 /.test(err.message), error: message };
     }
   }
 
@@ -99,7 +107,7 @@ class Versions {
     }
     const cacheFile = path.join(this.paths.versionJsonCache, `${id}.json`);
     try {
-      const ref = resolveRef(this.manifestUrl(), entry.url);
+      const ref = checkRemoteRef(this.manifestUrl(), resolveRef(this.manifestUrl(), entry.url), `Version ${id}'s file`);
       const json = validateVersionJson(await fetchJson(ref), id);
       json._source = ref;
       writeJson(cacheFile, json);
@@ -121,4 +129,4 @@ function compareVersions(a, b) {
   return a.id.localeCompare(b.id);
 }
 
-module.exports = { Versions, validateManifest, validateVersionJson, compareVersions, VERSION_TYPES };
+module.exports = { Versions, validateManifest, validateVersionJson, compareVersions, checkRemoteRef, VERSION_TYPES };

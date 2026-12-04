@@ -3,9 +3,10 @@ const { readJson, writeJson } = require('./store');
 
 const DEFAULT_SETTINGS = Object.freeze({
   playerName: 'Player',
-  // Where the launcher looks for the list of game versions. http(s):// URL or a local file path.
-  // Empty means "not configured yet" (the dev build points it at the local dev repo).
-  manifestUrl: '',
+  // Where the launcher looks for the list of game versions: https:// URL or a local file path.
+  // The default is the version list the game repository publishes (its releases/ folder).
+  // Empty means none (the dev build points it at the local dev repo).
+  manifestUrl: 'https://raw.githubusercontent.com/Will-Is-Awesome/Minecraft-2/main/releases/version_manifest.json',
   showSnapshots: false,
   showOldVersions: false,
   // What to do with the launcher window after the game starts: keep-open | minimize | close
@@ -23,14 +24,18 @@ const DEFAULT_SETTINGS = Object.freeze({
 const AFTER_LAUNCH = ['keep-open', 'minimize', 'close'];
 
 // Sources must be https:// URLs or local files (http:// only for this computer, for testing).
+function checkSource(s, what) {
+  if (/^http:\/\//i.test(s) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(s)) throw new Error(`Use https:// for ${what}: ${s}`);
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !/^(https?|file):\/\//i.test(s)) throw new Error(`Unsupported ${what}: ${s}`);
+}
+
 function cleanSources(list) {
   if (!Array.isArray(list)) throw new Error('Setting "contentSources" must be a list');
   const out = [];
   for (const raw of list) {
     const s = String(raw).trim();
     if (!s) continue;
-    if (/^http:\/\//i.test(s) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(s)) throw new Error(`Use https:// for mod sources: ${s}`);
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !/^(https?|file):\/\//i.test(s)) throw new Error(`Unsupported mod source: ${s}`);
+    checkSource(s, 'mod sources');
     if (!out.includes(s)) out.push(s);
   }
   if (out.length > 20) throw new Error('At most 20 mod sources');
@@ -57,6 +62,8 @@ class Settings {
     }
     if (!AFTER_LAUNCH.includes(next.afterLaunch)) throw new Error('Invalid afterLaunch value');
     next.contentSources = cleanSources(next.contentSources);
+    next.manifestUrl = next.manifestUrl.trim();
+    if (next.manifestUrl) checkSource(next.manifestUrl, 'the version source');
     next.playerName = next.playerName.trim().slice(0, 32) || DEFAULT_SETTINGS.playerName;
     writeJson(this.paths.settings, next);
     return next;
