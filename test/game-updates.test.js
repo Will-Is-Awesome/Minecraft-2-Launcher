@@ -29,18 +29,27 @@ test('offers the latest release when only older versions are installed', async (
   assert.deepStrictEqual(u.replace, { remove: ['0.1.0'], move: [], keep: [] });
 });
 
-test('offers the latest snapshot only when snapshots are shown', async () => {
+test('snapshots are never offered, even when they are shown', async () => {
   const l = newLauncher();
   await l.installVersion('0.2.0');
+  l.settings.update({ showSnapshots: true, showOldVersions: true });
   assert.strictEqual(await l.checkGameUpdate(), null);
-  l.settings.update({ showSnapshots: true });
-  assert.strictEqual((await l.checkGameUpdate()).versionId, '0.3.0-snap.1');
+  assert.strictEqual(await l.checkGameUpdate({ force: true }), null);
 });
 
-test('nothing is offered when the newest version, or a newer one, is installed', async () => {
+test('a new release is offered to someone playing a newer snapshot or an alpha', async () => {
+  const l = newLauncher();
+  await l.installVersion('0.3.0-snap.1');
+  assert.strictEqual((await l.checkGameUpdate()).versionId, '0.2.0');
+  const l2 = newLauncher();
+  await l2.installVersion('0.0.5-alpha');
+  assert.strictEqual((await l2.checkGameUpdate()).versionId, '0.2.0');
+});
+
+test('nothing is offered when the latest release is installed', async () => {
   const l = newLauncher();
   await l.installVersion('0.1.0');
-  await l.installVersion('0.3.0-snap.1');
+  await l.installVersion('0.2.0');
   assert.strictEqual(await l.checkGameUpdate(), null);
 });
 
@@ -66,18 +75,20 @@ test('install and keep: older versions stay installed', async () => {
   assert.strictEqual(l.profiles.get(pinned.id).version, '0.1.0');
 });
 
-test('install and replace: older versions are removed and their installations move over', async () => {
+test('install and replace: older releases are removed and their installations move over', async () => {
   const l = newLauncher();
   await l.installVersion('0.0.5-alpha');
   await l.installVersion('0.1.0');
   const pinned = l.profiles.create({ name: 'Old', version: '0.1.0' });
+  const alpha = l.profiles.create({ name: 'Alpha', version: '0.0.5-alpha' });
   l.skipGameVersion('0.2.0');
   const r = await l.applyGameUpdate('0.2.0', 'replace');
-  assert.deepStrictEqual(r.removed.sort(), ['0.0.5-alpha', '0.1.0']);
+  assert.deepStrictEqual(r.removed, ['0.1.0']);
   assert.deepStrictEqual(r.moved, [{ profileId: pinned.id, name: 'Old', from: '0.1.0' }]);
   assert.deepStrictEqual(r.kept, []);
-  assert.deepStrictEqual(l.versions.installedIds(), ['0.2.0']);
+  assert.deepStrictEqual(l.versions.installedIds().sort(), ['0.0.5-alpha', '0.2.0'], 'an alpha installed by hand stays');
   assert.strictEqual(l.profiles.get(pinned.id).version, '0.2.0');
+  assert.strictEqual(l.profiles.get(alpha.id).version, '0.0.5-alpha');
   assert.strictEqual(l.profiles.get('latest-release').version, 'latest-release');
   assert.strictEqual(l.settings.get().skippedGameVersion, '', 'installing a skipped version un-skips it');
 });

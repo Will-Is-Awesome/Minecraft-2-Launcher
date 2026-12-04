@@ -199,10 +199,10 @@ class Launcher extends EventEmitter {
    * { versionId, type, releaseTime, changelog, replace } where `replace` is what
    * "install and replace" would do (see replacePlan).
    *
-   * Only asks when the newest version (the latest release, or the latest snapshot
-   * when snapshots are shown and it is newer) isn't installed, is newer than every
-   * installed version, and wasn't skipped. Nothing is asked before any version is
-   * installed: the first Play installs the latest anyway.
+   * Only releases are offered: snapshots, betas and alphas are never asked about
+   * (players install those from Versions). Asks when the latest release isn't
+   * installed, is newer than every installed release, and wasn't skipped. Nothing is
+   * asked before any version is installed: the first Play installs the latest anyway.
    * options.force: check even when update checks are off or the version was skipped.
    */
   async checkGameUpdate({ force = false } = {}) {
@@ -210,14 +210,14 @@ class Launcher extends EventEmitter {
     if (settings.gameUpdates === 'off' && !force) return null;
     const { manifest, offline } = await this.versions.refresh();
     if (offline || !manifest) return null;
-    const entry = (id) => id && manifest.versions.find((v) => v.id === id);
-    let candidate = entry(manifest.latest && manifest.latest.release);
-    const snap = settings.showSnapshots && entry(manifest.latest && manifest.latest.snapshot);
-    if (snap && (!candidate || compareVersions(snap, candidate) > 0)) candidate = snap;
+    const latest = manifest.latest && manifest.latest.release;
+    const candidate = latest && manifest.versions.find((v) => v.id === latest && v.type === 'release');
     if (!candidate) return null;
     const installed = this.versions.installedIds().map((id) => this.versions.installedVersionJson(id) || { id });
     if (!installed.length) return null;
-    if (installed.some((v) => v.id === candidate.id || compareVersions(v, candidate) >= 0)) return null;
+    if (installed.some((v) => v.id === candidate.id)) return null;
+    // Compared with installed releases only, so someone playing a snapshot still hears about a new release.
+    if (installed.some((v) => v.type === 'release' && compareVersions(v, candidate) >= 0)) return null;
     if (!force && settings.skippedGameVersion === candidate.id) return null;
     let vj = null;
     try { vj = await this.versions.versionJson(candidate.id, manifest); } catch { vj = null; }
@@ -236,7 +236,8 @@ class Launcher extends EventEmitter {
   }
 
   /**
-   * What replacing older versions with `newId` would do:
+   * What replacing older releases with `newId` would do. Only releases are replaced:
+   * snapshots, betas and alphas the player installed stay, with their installations.
    *   remove: [id]                          older installed versions to uninstall
    *   move:   [{ profileId, name, from }]   installations set to an older version, moved to newId
    *   keep:   [{ id, profiles: [name], reason }]  older versions kept, because the installations
@@ -249,6 +250,7 @@ class Launcher extends EventEmitter {
     const newEntry = { id: newId, releaseTime: newVj && newVj.releaseTime };
     const older = this.versions.installedIds()
       .filter((id) => id !== newId)
+      .filter((id) => (this.versions.installedVersionJson(id) || {}).type === 'release')
       .filter((id) => compareVersions(this.versions.installedVersionJson(id) || { id }, newEntry) < 0);
     const running = new Set([...this.running.values()].map((r) => r.versionId));
     const plan = { remove: [], move: [], keep: [] };

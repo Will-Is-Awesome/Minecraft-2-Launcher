@@ -958,14 +958,14 @@ function planList(plan) {
       ? `Keeps ${k.id}: it is running.`
       : `Keeps ${k.id} for ${k.profiles.map((n) => `"${n}"`).join(', ')}: its mods don't work on the new version.`);
   }
-  if (!items.length) items.push('There are no older versions to remove.');
+  if (!items.length) items.push('There are no older releases to remove.');
   return el('ul', { class: 'update-plan' }, items.map((t) => el('li', {}, t)));
 }
 
 async function askGameUpdate(u) {
   const remember = el('input', { type: 'checkbox' });
   const body = [
-    el('p', {}, `Block Haven ${u.versionId} is out${u.type && u.type !== 'release' ? ` (${u.type})` : ''}. Do you want to install it?`),
+    el('p', {}, `Block Haven ${u.versionId} is out. Do you want to install it?`),
     u.changelog ? el('div', { class: 'update-changelog' }, u.changelog) : null,
     el('p', { class: 'small muted' }, 'Install and replace:'),
     planList(u.replace),
