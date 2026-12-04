@@ -17,11 +17,19 @@ const DEFAULT_SETTINGS = Object.freeze({
     'https://raw.githubusercontent.com/Will-Is-Awesome/Blockhaven-Mods/main/repository/index.json',
     'https://raw.githubusercontent.com/Will-Is-Awesome/Blockhaven-Modpacks/main/repository/index.json',
   ],
+  // When a new game version comes out: ask | keep (install it, keep older versions) |
+  // replace (install it, remove older versions) | off (don't check).
+  gameUpdates: 'ask',
+  // A version the player chose not to install; they aren't asked about it again.
+  skippedGameVersion: '',
+  // Check GitHub for new launcher versions at startup.
+  checkLauncherUpdates: true,
   theme: 'dark',
   language: 'en',
 });
 
 const AFTER_LAUNCH = ['keep-open', 'minimize', 'close'];
+const GAME_UPDATES = ['ask', 'keep', 'replace', 'off'];
 
 // Sources must be https:// URLs or local files (http:// only for this computer, for testing).
 function checkSource(s, what) {
@@ -61,6 +69,7 @@ class Settings {
       next[key] = value;
     }
     if (!AFTER_LAUNCH.includes(next.afterLaunch)) throw new Error('Invalid afterLaunch value');
+    if (!GAME_UPDATES.includes(next.gameUpdates)) throw new Error('Invalid gameUpdates value');
     next.contentSources = cleanSources(next.contentSources);
     next.manifestUrl = next.manifestUrl.trim();
     if (next.manifestUrl) checkSource(next.manifestUrl, 'the version source');

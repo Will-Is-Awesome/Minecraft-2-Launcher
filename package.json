@@ -1,7 +1,7 @@
 {
   "name": "blockhaven-launcher",
   "productName": "Block Haven Launcher",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Launcher for Minecraft 2 \"Block Haven\": manage game versions, installations (profiles) and mods.",
   "main": "src/main/main.js",
   "private": true,
@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "adm-zip": "^0.5.16",
+    "electron-updater": "^6.8.11",
     "semver": "^7.6.3"
   },
   "devDependencies": {
@@ -30,6 +31,11 @@
       "src/**/*",
       "package.json"
     ],
+    "publish": {
+      "provider": "github",
+      "owner": "Will-Is-Awesome",
+      "repo": "Minecraft-2-Launcher"
+    },
     "win": {
       "target": "nsis"
     },
@@ -46,6 +52,14 @@
       "maintainer": "Block Haven"
     },
     "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Block Haven Launcher",
+      "uninstallDisplayName": "Block Haven Launcher",
+      "deleteAppDataOnUninstall": false,
       "artifactName": "Block-Haven-Launcher-Setup-${version}.${ext}"
     },
     "artifactName": "Block-Haven-Launcher-${version}-${os}-${arch}.${ext}"

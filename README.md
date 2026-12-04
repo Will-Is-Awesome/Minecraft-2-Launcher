@@ -9,21 +9,25 @@ The desktop launcher for **Minecraft 2 "Block Haven"**. Like other modern game l
 - **Browse mods and modpacks** from the Blockhaven-Mods and Blockhaven-Modpacks repositories (or any other source). Install with one click: required dependencies come along, and the launcher picks the newest version the installation's game can run. Updates are offered on the Mods page.
 - **Install modpacks**: import a pack zip as a new installation on a compatible game version. You can later update it in place (mods you added and mods you turned off are left as they are) or remove it. You can also export an installation's mods as a pack.
 - See the game's output in a **console**, with logs saved to disk, and stop a running game.
-- Change **settings**: player name, version source, which version types are shown, and what the launcher does after the game starts.
+- **Get new game versions**: when a new release comes out, the launcher asks whether to install it. Snapshots, betas and alphas are never offered; players install those from Versions. The player can say no (it won't ask about that version again), install it and keep the older versions, or install it and replace them. Replacing moves installations from an older release to the new one and uninstalls the older releases; snapshots, betas and alphas stay. An installation whose mods don't load on the new version stays on its version. Settings can make the choice permanent.
+- **Update itself**: the launcher checks for a new release when it starts. On Windows, and with the AppImage and the `.deb`, it downloads the new version and installs it on restart. On macOS it opens the download page, because macOS only lets signed apps update themselves.
+- Change **settings**: player name, version source, which version types are shown, what the launcher does after the game starts, and updates.
 
 Built with Electron. The backend (`src/core/`) has no Electron dependency and is covered by tests.
 
 ## Download
 
-Get the launcher for Windows, macOS or Linux from the [Releases page](https://github.com/Will-Is-Awesome/Minecraft-2-Launcher/releases/latest). The builds aren't code-signed yet, so Windows and macOS warn the first time you open them; the release notes say how to get past that.
+Get the launcher for Windows, macOS or Linux from the [Releases page](https://github.com/Will-Is-Awesome/Minecraft-2-Launcher/releases/latest). On Windows, download `Block-Haven-Launcher-Setup-<version>.exe` and run it: it installs the launcher for your user (no administrator rights needed), adds Desktop and Start menu shortcuts, and starts it. Uninstall it from Windows Settings → Apps; your installations, worlds and mods are kept. The builds aren't code-signed yet, so Windows and macOS warn the first time you open them; the release notes say how to get past that.
 
 ## Releasing
 
 Bump `version` in `package.json` in a pull request and merge it. The **Release** workflow (`.github/workflows/release.yml`) checks whether that version has a release yet. If not, it builds on GitHub's Windows, macOS and Linux machines and creates the release `v<version>` on the merged commit with:
 
-- Windows: installer (`Block-Haven-Launcher-Setup-<version>.exe`) and portable zip
+- Windows: installer (`Block-Haven-Launcher-Setup-<version>.exe`)
 - macOS: `.dmg` for Apple Silicon and for Intel
 - Linux: AppImage and `.deb`
+
+The release also carries `latest.yml`, `latest-linux.yml` (and `latest-mac.yml` if built) and `.blockmap` files. Installed launchers read these to update themselves, so keep them in the release. Launchers before 0.6.0 can't update themselves: install 0.6.0 once by hand.
 
 Merges that don't change the version stop after the check. Pushing a matching tag (`v0.5.0`) releases the same way; running the workflow by hand only builds the files as artifacts. A version with a prerelease part (`0.5.0-beta.1`) is released as a prerelease.
 
@@ -88,6 +92,8 @@ logs/                     one log per game session
 | `src/core/catalog.js` | Mod and modpack sources: fetch, cache, choose versions, verified downloads |
 | `src/core/modpacks.js` | Reading, installing, updating, removing and exporting modpacks |
 | `src/core/launch.js` | Command-line building and process start |
+| `src/core/launcher-updates.js` | Checks GitHub for a newer launcher; how this copy can update |
+| `src/main/self-update.js` | Downloads and installs launcher updates (electron-updater) |
 | `src/core/download.js`, `zip.js`, `store.js`, `paths.js` | Helpers |
 | `src/main/` | Electron main process and preload (IPC bridge) |
 | `src/renderer/` | UI (plain HTML/CSS/JS) |
@@ -97,6 +103,5 @@ logs/                     one log per game session
 ## Not done yet
 
 - Accounts and online sign-in. The player name is a plain setting for now.
-- Launcher self-update.
 - Signed catalogs. Downloads are checked against the catalog's sha256, and catalogs must come over https, but they aren't signed yet.
 - Code signing for the Windows and macOS builds.

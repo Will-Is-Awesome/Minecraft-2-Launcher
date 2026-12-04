@@ -10,9 +10,11 @@ const METHODS = [
   'chooseModpack', 'installModpack', 'removeModpack', 'exportModpack',
   'browseCatalog', 'installCatalogMod', 'updateCatalogMods', 'installCatalogModpack', 'openExternal',
   'launch', 'stopGame', 'runningGames',
+  'checkGameUpdate', 'skipGameVersion', 'applyGameUpdate',
+  'launcherUpdateState', 'checkLauncherUpdate', 'downloadLauncherUpdate', 'installLauncherUpdate',
   'openPath', 'pickFolder', 'pickManifestFile',
 ];
-const EVENTS = ['progress', 'log', 'game'];
+const EVENTS = ['progress', 'log', 'game', 'launcherUpdate'];
 
 const api = {};
 for (const m of METHODS) {

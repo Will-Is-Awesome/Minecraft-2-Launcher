@@ -838,6 +838,8 @@ function renderSettings() {
   f.afterLaunch.value = s.afterLaunch;
   f.openConsoleOnLaunch.checked = s.openConsoleOnLaunch;
   f.contentSources.value = (s.contentSources || []).join('\n');
+  f.gameUpdates.value = s.gameUpdates;
+  f.checkLauncherUpdates.checked = s.checkLauncherUpdates;
   const i = state.info;
   $('#about-text').textContent = `Block Haven Launcher ${i.launcherVersion}${i.dev ? ' (development mode)' : ''} · ${i.platform}-${i.arch} · Data folder: ${i.home}`;
 }
@@ -853,6 +855,8 @@ $('#settings-form').addEventListener('submit', async (e) => {
     afterLaunch: f.afterLaunch.value,
     openConsoleOnLaunch: f.openConsoleOnLaunch.checked,
     contentSources: f.contentSources.value.split('\n').map((x) => x.trim()).filter(Boolean),
+    gameUpdates: f.gameUpdates.value,
+    checkLauncherUpdates: f.checkLauncherUpdates.checked,
   }));
   if (!saved) return;
   state.settings = saved;
@@ -872,6 +876,174 @@ $('#settings-reset-sources').addEventListener('click', () => {
     'https://raw.githubusercontent.com/Will-Is-Awesome/Blockhaven-Mods/main/repository/index.json',
     'https://raw.githubusercontent.com/Will-Is-Awesome/Blockhaven-Modpacks/main/repository/index.json',
   ].join('\n');
+});
+
+// ---------- updates ----------
+
+// The launcher's own update, shown as a bar above every page.
+const launcherUpdate = { state: null, dismissed: false };
+function renderLauncherUpdate() {
+  const u = launcherUpdate.state;
+  const bar = $('#launcher-update');
+  const show = u && !launcherUpdate.dismissed && ['available', 'downloading', 'ready', 'error'].includes(u.status) && u.version;
+  bar.classList.toggle('hidden', !show);
+  renderUpdateStatus();
+  if (!show) return;
+  const action = $('#launcher-update-action');
+  const progress = $('#launcher-update-progress');
+  bar.classList.toggle('error', u.status === 'error');
+  progress.classList.toggle('hidden', u.status !== 'downloading');
+  progress.querySelector('.progress-fill').style.width = `${u.percent || 0}%`;
+  action.disabled = u.status === 'downloading';
+  $('#launcher-update-later').classList.toggle('hidden', u.status === 'downloading');
+  const text = {
+    available: `Block Haven Launcher ${u.version} is available (you have ${u.current}).`,
+    downloading: `Downloading launcher ${u.version}… ${u.percent || 0}%`,
+    ready: `Launcher ${u.version} is ready. Restart the launcher to finish updating.`,
+    error: u.error,
+  }[u.status];
+  $('#launcher-update-text').textContent = text;
+  action.textContent = {
+    available: u.mode === 'auto' ? 'Update now' : 'Download',
+    downloading: 'Downloading…',
+    ready: 'Restart and update',
+    error: 'Download from the release page',
+  }[u.status];
+  action.title = u.mode === 'auto' || u.status === 'ready' ? '' : 'Opens the release page, where you can download the new version for your computer';
+}
+function renderUpdateStatus() {
+  const u = launcherUpdate.state;
+  const line = $('#settings-update-status');
+  if (!line || !u) return;
+  line.textContent = {
+    checking: 'Checking…',
+    none: `The launcher is up to date (${u.current}).`,
+    available: `Launcher ${u.version} is available.`,
+    downloading: `Downloading launcher ${u.version}…`,
+    ready: `Launcher ${u.version} is ready to install.`,
+    error: u.error || '',
+  }[u.status] || '';
+}
+bh.on('launcherUpdate', (u) => {
+  // A newly found version shows the bar again, even if an earlier one was dismissed.
+  if (u.status === 'available' && launcherUpdate.state && launcherUpdate.state.version !== u.version) launcherUpdate.dismissed = false;
+  launcherUpdate.state = u;
+  renderLauncherUpdate();
+});
+$('#launcher-update-later').addEventListener('click', () => { launcherUpdate.dismissed = true; renderLauncherUpdate(); });
+$('#launcher-update-notes').addEventListener('click', () => {
+  const u = launcherUpdate.state;
+  if (u && u.url) safe(() => bh.openExternal(u.url));
+});
+$('#launcher-update-action').addEventListener('click', async () => {
+  const u = launcherUpdate.state;
+  if (!u) return;
+  if (u.status === 'ready') {
+    await safe(() => bh.installLauncherUpdate());
+  } else if (u.status === 'error') {
+    if (u.url) await safe(() => bh.openExternal(u.url));
+  } else {
+    await safe(() => bh.downloadLauncherUpdate());
+  }
+});
+
+// New game versions: ask the player, or do what Settings says.
+let gameUpdateBusy = false;
+function planList(plan) {
+  const items = [];
+  if (plan.remove.length) items.push(`Uninstalls ${plan.remove.join(', ')}.`);
+  for (const m of plan.move) items.push(`"${m.name}" moves from ${m.from} to the new version.`);
+  for (const k of plan.keep) {
+    items.push(k.reason === 'running'
+      ? `Keeps ${k.id}: it is running.`
+      : `Keeps ${k.id} for ${k.profiles.map((n) => `"${n}"`).join(', ')}: its mods don't work on the new version.`);
+  }
+  if (!items.length) items.push('There are no older releases to remove.');
+  return el('ul', { class: 'update-plan' }, items.map((t) => el('li', {}, t)));
+}
+
+async function askGameUpdate(u) {
+  const remember = el('input', { type: 'checkbox' });
+  const body = [
+    el('p', {}, `Block Haven ${u.versionId} is out. Do you want to install it?`),
+    u.changelog ? el('div', { class: 'update-changelog' }, u.changelog) : null,
+    el('p', { class: 'small muted' }, 'Install and replace:'),
+    planList(u.replace),
+    el('p', { class: 'small muted' }, 'Worlds, settings and mods are always kept. Installations set to "Latest release" use the new version either way.'),
+    el('label', { class: 'check update-remember' }, remember, ' Remember my choice (change it in Settings → Updates)'),
+  ].filter(Boolean);
+  const pick = await choice('New game version', body, [
+    { label: "Don't install", value: 'skip' },
+    { label: 'Install, keep old versions', value: 'keep' },
+    { label: 'Install and replace', value: 'replace', kind: 'primary' },
+  ]);
+  if (pick === 'cancel') return; // closed with Esc: ask again next time
+  if (remember.checked) {
+    const saved = await safe(() => bh.updateSettings({ gameUpdates: pick === 'skip' ? 'off' : pick }));
+    if (saved) state.settings = saved;
+  }
+  if (pick === 'skip') {
+    await safe(() => bh.skipGameVersion(u.versionId));
+    toast(`You won't be asked about ${u.versionId} again. You can still install it from Versions.`);
+    return;
+  }
+  await installGameUpdate(u.versionId, pick);
+}
+
+async function installGameUpdate(id, mode) {
+  state.installing.set(id, { phase: 'resolving' });
+  renderPlayButton();
+  try {
+    const r = await bh.applyGameUpdate(id, mode);
+    const parts = [`Installed Block Haven ${id}`];
+    if (r.removed.length) parts.push(`removed ${r.removed.join(', ')}`);
+    if (r.moved.length) parts.push(`moved ${r.moved.length} installation${r.moved.length === 1 ? '' : 's'} to it`);
+    toast(`${parts.join('; ')}.`);
+    for (const k of r.kept) toast(k.reason === 'mods' ? `Kept ${k.id} for ${k.profiles.join(', ')}: their mods need it.` : `Kept ${k.id}: ${k.reason === 'running' ? 'it is running' : k.reason}.`);
+  } catch (err) {
+    toast(`Installing ${id} failed: ${err.message}`, 'error');
+  } finally {
+    state.installing.delete(id);
+    await loadProfiles().catch(() => {});
+    await loadVersions(false).catch(() => {});
+    renderPlay();
+    if ($('#page-versions').classList.contains('active')) renderVersions();
+    if ($('#page-installations').classList.contains('active')) renderInstallations();
+  }
+}
+
+/** Check for a new game version; force also checks when checks are off or it was skipped. */
+async function checkGameUpdate({ force = false } = {}) {
+  if (gameUpdateBusy) return null;
+  // Don't interrupt the player in another dialog; the next check asks.
+  if (!force && [...document.querySelectorAll('dialog')].some((d) => d.open)) return null;
+  gameUpdateBusy = true;
+  try {
+    const u = await bh.checkGameUpdate({ force });
+    if (!u) return null;
+    const mode = state.settings.gameUpdates;
+    if (!force && (mode === 'keep' || mode === 'replace')) await installGameUpdate(u.versionId, mode);
+    else await askGameUpdate(u);
+    return u;
+  } catch (err) {
+    if (force) toast(`Couldn't check for game updates: ${err.message}`, 'error');
+    return null;
+  } finally {
+    gameUpdateBusy = false;
+  }
+}
+
+$('#settings-check-updates').addEventListener('click', async () => {
+  const button = $('#settings-check-updates');
+  button.disabled = true;
+  try {
+    launcherUpdate.dismissed = false;
+    const [u, game] = await Promise.all([safe(() => bh.checkLauncherUpdate()), checkGameUpdate({ force: true })]);
+    if (u && u.status === 'none' && !game) toast('Everything is up to date.');
+    if (u && u.status === 'available') showPage('play');
+  } finally {
+    button.disabled = false;
+  }
 });
 
 // ---------- events from the backend ----------
@@ -896,4 +1068,9 @@ bh.on('game', async () => {
   await safe(() => loadVersions(true));
   state.running = await safe(() => bh.runningGames(), { quiet: true }) || [];
   renderPlay();
+  launcherUpdate.state = await safe(() => bh.launcherUpdateState(), { quiet: true }) || null;
+  renderLauncherUpdate();
+  // Ask about a new game version shortly after start, then every few hours.
+  setTimeout(() => checkGameUpdate(), 1500);
+  setInterval(() => checkGameUpdate(), 6 * 60 * 60 * 1000);
 })();
