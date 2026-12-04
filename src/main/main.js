@@ -15,9 +15,19 @@ const pkg = require('../../package.json');
 
 const launcher = new Launcher({ launcherVersion: pkg.version });
 
-if (DEV && !launcher.settings.get().manifestUrl) {
+// Dev mode installs from the local dev repo unless the version source was changed.
+if (DEV && launcher.settings.get().manifestUrl === require('../core/settings').DEFAULT_SETTINGS.manifestUrl) {
   const devManifest = path.join(__dirname, '..', '..', 'dev-repo', 'version_manifest.json');
   if (fs.existsSync(devManifest)) launcher.settings.update({ manifestUrl: devManifest });
+}
+
+// Dev mode browses the local sample catalog unless the sources were changed.
+if (DEV) {
+  const devIndex = path.join(__dirname, '..', '..', 'dev-repo', 'content-index.json');
+  const { DEFAULT_SETTINGS } = require('../core/settings');
+  if (fs.existsSync(devIndex) && JSON.stringify(launcher.settings.get().contentSources) === JSON.stringify(DEFAULT_SETTINGS.contentSources)) {
+    launcher.settings.update({ contentSources: [devIndex] });
+  }
 }
 
 let win = null;
@@ -107,6 +117,55 @@ handle('addModFiles', async (profileId) => {
     try { added.push(launcher.mods.install(launcher.gameDir(profileId), file).manifest.name); } catch (err) { failed.push(`${path.basename(file)}: ${err.message}`); }
   }
   return { added, failed };
+});
+
+// Modpacks. The renderer never handles file paths: the main process opens the
+// file picker and hands back a token for the chosen file.
+const chosenPacks = new Map(); // token -> file path
+handle('chooseModpack', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Choose a modpack',
+    properties: ['openFile'],
+    filters: [{ name: 'Block Haven modpacks', extensions: ['zip', 'bhpack'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const token = require('crypto').randomBytes(12).toString('hex');
+  chosenPacks.set(token, r.filePaths[0]);
+  const info = await launcher.inspectModpack(r.filePaths[0]);
+  return { token, file: path.basename(r.filePaths[0]), ...info };
+});
+handle('installModpack', async (token, opts = {}) => {
+  const file = chosenPacks.get(token);
+  if (!file) throw new Error('Choose the modpack file again');
+  const r = await launcher.installModpack(file, { profileId: opts.profileId || null });
+  chosenPacks.delete(token);
+  return { profile: r.profile, result: r.result };
+});
+handle('removeModpack', (profileId) => launcher.removeModpack(profileId));
+handle('exportModpack', async (profileId, meta = {}) => {
+  const profile = launcher.profiles.get(profileId);
+  const safeName = String(meta.name || profile.name).replace(/[^A-Za-z0-9 _.-]+/g, '').trim() || 'modpack';
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Export modpack',
+    defaultPath: `${safeName}-${meta.version || '1.0.0'}.zip`,
+    filters: [{ name: 'Block Haven modpack', extensions: ['zip'] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  const out = await launcher.exportModpack(profileId, r.filePath, meta);
+  shell.showItemInFolder(out.file);
+  return { file: path.basename(out.file), mods: out.mods.length };
+});
+
+handle('browseCatalog', (profileId, opts) => launcher.browse(profileId || null, opts));
+handle('installCatalogMod', (profileId, modId) => launcher.installCatalogMod(profileId, modId));
+handle('updateCatalogMods', (profileId, ids) => launcher.updateCatalogMods(profileId, ids || null));
+handle('installCatalogModpack', async (packId, opts = {}) => {
+  const r = await launcher.installCatalogModpack(packId, { profileId: opts.profileId || null });
+  return { profile: r.profile, result: r.result };
+});
+handle('openExternal', async (url) => {
+  if (typeof url !== 'string' || !/^https:\/\//i.test(url)) throw new Error('Only https links can be opened');
+  await shell.openExternal(url);
 });
 
 handle('launch', async (profileId, opts) => {

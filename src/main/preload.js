@@ -7,6 +7,8 @@ const METHODS = [
   'listProfiles', 'createProfile', 'updateProfile', 'duplicateProfile', 'deleteProfile', 'selectProfile',
   'listVersions', 'installVersion', 'cancelInstall', 'uninstallVersion', 'versionDetails',
   'listMods', 'setModEnabled', 'removeMod', 'addModFiles',
+  'chooseModpack', 'installModpack', 'removeModpack', 'exportModpack',
+  'browseCatalog', 'installCatalogMod', 'updateCatalogMods', 'installCatalogModpack', 'openExternal',
   'launch', 'stopGame', 'runningGames',
   'openPath', 'pickFolder', 'pickManifestFile',
 ];

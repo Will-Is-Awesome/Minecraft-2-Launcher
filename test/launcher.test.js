@@ -8,7 +8,7 @@ const { Launcher } = require('../src/core/launcher');
 const { build } = require('../tools/build-dev-repo');
 const { tmpDir, writeMod } = require('./helpers');
 
-const manifestPath = build();
+const manifestPath = build(tmpDir('bh-repo-'));
 
 function newLauncher() {
   const l = new Launcher({ home: tmpDir(), launcherVersion: '0.1.0' });
@@ -39,6 +39,7 @@ test('lists versions from the manifest, newest first', async () => {
 
 test('missing version source is reported, not thrown', async () => {
   const l = new Launcher({ home: tmpDir() });
+  l.settings.update({ manifestUrl: '' });
   const r = await l.listVersions();
   assert.match(r.error, /No version source/);
 });

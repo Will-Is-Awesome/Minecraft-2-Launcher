@@ -1,6 +1,8 @@
 # Version repository format
 
-A version repository is a folder of static files that you can host anywhere (GitHub Pages, S3, any web server) or use as a local folder. The launcher's **Version source** setting points at its `version_manifest.json`.
+A version repository is a folder of static files that you can host anywhere (GitHub Pages, S3, any web server) or use as a local folder. The launcher's **Version source** setting points at its `version_manifest.json`. It must be an `https://` link or a file on this computer (`http://` only for `localhost`).
+
+By default it is the game repository's published list, `https://raw.githubusercontent.com/Will-Is-Awesome/Minecraft-2/main/releases/version_manifest.json`. There the zips are too large for git, so the version files link to the builds on the repository's GitHub Releases with absolute URLs (`https://github.com/Will-Is-Awesome/Minecraft-2/releases/download/v2.3.0/Blockhaven-2.3.0-win32-x64.zip`). Redirects are followed.
 
 ```
 version_manifest.json
@@ -25,7 +27,7 @@ Generate it with the game's `desktop/launcher-release.mjs`, or with `tools/pack-
 
 - `type`: `release`, `snapshot`, `beta` or `alpha`. Snapshots, betas and alphas are hidden in installation version lists unless enabled in Settings.
 - `id`: `A-Z a-z 0-9 . _ + -`, at most 64 characters. Semantic versions are recommended; mods check `gameVersions` against the id.
-- `url`: relative to the manifest, or absolute.
+- `url`: relative to the manifest, or absolute. A manifest served over http(s) may only link to http(s) URLs; links to files on the computer are refused.
 - `latest.snapshot` should be the newest of the latest snapshot and the latest release.
 
 ## versions/&lt;id&gt;.json

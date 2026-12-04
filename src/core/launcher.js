@@ -13,7 +13,10 @@ const { Settings } = require('./settings');
 const { Profiles } = require('./profiles');
 const { Versions, compareVersions } = require('./versions');
 const { Installer } = require('./installer');
+const semver = require('semver');
 const { Mods } = require('./mods');
+const { Modpacks, readPack, packSummary } = require('./modpacks');
+const { Catalog, bestVersion } = require('./catalog');
 const { buildLaunchPlan, startGame } = require('./launch');
 
 class Launcher extends EventEmitter {
@@ -26,6 +29,8 @@ class Launcher extends EventEmitter {
     this.versions = new Versions(this.paths, this.settings);
     this.installer = new Installer(this.paths, this.versions, launcherVersion);
     this.mods = new Mods();
+    this.modpacks = new Modpacks(this.mods);
+    this.catalog = new Catalog(this.paths, this.settings);
     this.running = new Map(); // runId -> { child, profileId, versionId, startedAt }
     this.nextRunId = 1;
   }
@@ -81,9 +86,256 @@ class Launcher extends EventEmitter {
       modApi: (vj && vj.modApi) || null,
       modsSupported: Boolean(vj && vj.modApi),
       modsEnabled: profile.modsEnabled,
+      modpack: this.modpacks.installed(gameDir),
       mods: mods.map((m) => ({ ...m, loadIndex: order.indexOf(m) })),
       issues,
     };
+  }
+
+  /**
+   * Newest release that a pack can run on: its id satisfies the pack's gameVersions
+   * and its mod API satisfies the pack's modApi. Returns { versionId, modApi } or null.
+   */
+  async compatibleVersion(packManifest) {
+    const manifest = this.versions.cachedManifest() || (await this.versions.refresh()).manifest;
+    const ids = new Set([...manifest.versions.filter((v) => v.type === 'release').map((v) => v.id), ...this.versions.installedIds()]);
+    const entries = [...ids].map((id) => manifest.versions.find((v) => v.id === id) || this.versions.installedVersionJson(id) || { id })
+      .filter((v) => !v.type || v.type === 'release')
+      .sort(compareVersions).reverse();
+    const opts = { includePrerelease: true };
+    let tried = 0;
+    for (const v of entries) {
+      const gv = semver.valid(v.id) || (semver.coerce(v.id) || {}).version;
+      if (packManifest.gameVersions && (!gv || !semver.satisfies(gv, packManifest.gameVersions, opts))) continue;
+      if (++tried > 10) break;
+      let vj;
+      try { vj = await this.versions.versionJson(v.id, manifest); } catch { continue; }
+      if (!vj.modApi) continue;
+      if (packManifest.modApi && !semver.satisfies(vj.modApi, packManifest.modApi, opts)) continue;
+      return { versionId: v.id, modApi: vj.modApi };
+    }
+    return null;
+  }
+
+  /** Read a modpack file and say which game version it would use. Nothing is installed. */
+  async inspectModpack(file) {
+    const pack = readPack(file);
+    const summary = packSummary(pack);
+    summary.compatibleVersion = pack.manifest && !pack.errors.length ? await this.compatibleVersion(pack.manifest) : null;
+    // Installations that already have this pack (they can be updated instead).
+    summary.installedIn = this.profiles.list()
+      .map((p) => ({ p, s: this.modpacks.installed(this.profiles.gameDirFor(p)) }))
+      .filter(({ s }) => s && s.id === summary.id)
+      .map(({ p, s }) => ({ profileId: p.id, name: p.name, version: s.version }));
+    return summary;
+  }
+
+  /**
+   * Install a modpack. With options.profileId, installs into (or updates) that installation;
+   * otherwise creates a new installation for it. Returns { profile, result }.
+   */
+  async installModpack(file, { profileId = null, name } = {}) {
+    const pack = readPack(file);
+    if (pack.errors.length) throw new Error(`This modpack cannot be installed:\n${pack.errors.map((e) => `- ${e}`).join('\n')}`);
+    const m = pack.manifest;
+    const compatible = await this.compatibleVersion(m);
+    let profile;
+    if (profileId) {
+      profile = this.profiles.get(profileId);
+    } else {
+      if (!compatible) {
+        const err = new Error(`No available game version can run "${m.name}" (needs game ${m.gameVersions || 'any'}, mod API ${m.modApi || 'any'}). Check your version source in Settings.`);
+        err.code = 'NO_COMPATIBLE_VERSION';
+        throw err;
+      }
+      const wanted = m.profile || {};
+      const manifest = this.versions.cachedManifest();
+      const latest = manifest && manifest.latest && manifest.latest.release;
+      // Follow "latest release" only if the pack asks for it and the latest release can run it.
+      const version = wanted.version === 'latest-release' && latest === compatible.versionId ? 'latest-release' : compatible.versionId;
+      profile = this.profiles.create({
+        name: name || wanted.name || m.name,
+        icon: wanted.icon,
+        version,
+        ...(wanted.memoryMb ? { memoryMb: wanted.memoryMb } : {}),
+        modsEnabled: true,
+      });
+    }
+    const result = this.modpacks.install(this.profiles.gameDirFor(profile), file);
+    profile = this.profiles.update(profile.id, { modpack: { id: m.id, name: m.name, version: m.version }, modsEnabled: true });
+    return { profile, result, compatibleVersion: compatible };
+  }
+
+  /** Remove an installation's modpack mods; mods the player added stay. */
+  removeModpack(profileId) {
+    const removed = this.modpacks.uninstall(this.gameDir(profileId));
+    this.profiles.update(profileId, { modpack: null });
+    return removed;
+  }
+
+  /** Export an installation's enabled mods as a modpack file. */
+  async exportModpack(profileId, outFile, meta = {}) {
+    const profile = this.profiles.get(profileId);
+    const versionId = this.versions.resolveId(profile.version);
+    let vj = null;
+    if (versionId) { try { vj = this.versions.installedVersionJson(versionId) || await this.versions.versionJson(versionId); } catch { vj = null; } }
+    const id = meta.id || ((meta.name || profile.name).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^[^a-z]+|_+$/g, '') || 'my_pack').slice(0, 64);
+    return this.modpacks.export(this.profiles.gameDirFor(profile), outFile, {
+      id: id.length < 2 ? `${id}_pack` : id,
+      name: meta.name || profile.name,
+      version: meta.version || '1.0.0',
+      description: meta.description || '',
+      authors: meta.authors || [this.settings.get().playerName].filter(Boolean),
+      gameVersions: versionId && semver.valid(versionId) ? `>=${versionId}` : undefined,
+      modApi: vj && vj.modApi && semver.valid(vj.modApi) ? `^${vj.modApi}` : undefined,
+      profile: { name: meta.name || profile.name, version: profile.version, icon: profile.icon },
+    });
+  }
+
+  // ---------- catalog (Browse) ----------
+
+  /** Game version and mod API an installation runs: { versionId, modApi }. */
+  async gameContext(profileId) {
+    const profile = this.profiles.get(profileId);
+    if (!this.versions.cachedManifest() && this.versions.manifestUrl()) await this.versions.refresh();
+    const versionId = this.versions.resolveId(profile.version);
+    let vj = null;
+    if (versionId) { try { vj = this.versions.installedVersionJson(versionId) || await this.versions.versionJson(versionId); } catch { vj = null; } }
+    return { versionId, modApi: (vj && vj.modApi) || null };
+  }
+
+  /**
+   * The catalog, annotated for one installation (when profileId is given):
+   * which version would be installed, what is installed, and what can be updated.
+   */
+  async browse(profileId = null, { refresh = false } = {}) {
+    const cat = await this.catalog.get({ refresh });
+    const ctx = profileId ? await this.gameContext(profileId) : null;
+    const gameDir = profileId ? this.gameDir(profileId) : null;
+    const installed = new Map();
+    if (gameDir) for (const m of this.mods.list(gameDir)) if (m.manifest) installed.set(m.manifest.id, m);
+    const pack = gameDir ? this.modpacks.installed(gameDir) : null;
+    const packMods = new Set(pack ? pack.mods.map((m) => m.id) : []);
+    const mods = cat.mods.map((e) => {
+      const best = ctx ? bestVersion(e, { gameVersion: ctx.versionId, modApi: ctx.modApi }) : e.versions[0];
+      const inst = installed.get(e.id);
+      return {
+        id: e.id, name: e.name, description: e.description, authors: e.authors, license: e.license, homepage: e.homepage, source: e.source,
+        latest: e.versions[0].version,
+        best: best ? { version: best.version, dependencies: best.dependencies, optionalDependencies: best.optionalDependencies, size: best.size } : null,
+        needs: { gameVersions: e.versions[0].gameVersions, modApi: e.versions[0].modApi },
+        installed: inst ? { version: inst.manifest.version, enabled: inst.enabled, fromPack: packMods.has(e.id) } : null,
+        update: Boolean(inst && best && semver.gt(best.version, inst.manifest.version)),
+      };
+    });
+    const profiles = this.profiles.list();
+    const modpacks = [];
+    for (const e of cat.modpacks) {
+      const installedIn = profiles
+        .map((p) => ({ p, s: this.modpacks.installed(this.profiles.gameDirFor(p)) }))
+        .filter(({ s }) => s && s.id === e.id)
+        .map(({ p, s }) => ({ profileId: p.id, name: p.name, version: s.version }));
+      const best = await this.bestPackVersion(e);
+      modpacks.push({
+        id: e.id, name: e.name, description: e.description, authors: e.authors, license: e.license, homepage: e.homepage, source: e.source,
+        latest: e.versions[0].version,
+        best: best ? { version: best.version.version, mods: best.version.mods.length, size: best.version.size, gameVersion: best.game.versionId } : null,
+        needs: { gameVersions: e.versions[0].gameVersions, modApi: e.versions[0].modApi },
+        installedIn: installedIn.map((i) => ({ ...i, update: Boolean(best && semver.gt(best.version.version, i.version)) })),
+      });
+    }
+    return { sources: cat.sources, fetchedAt: cat.fetchedAt, context: ctx, modpack: pack ? { id: pack.id, name: pack.name, version: pack.version } : null, mods, modpacks };
+  }
+
+  /** Newest pack version some available game version can run: { version, game } or null. */
+  async bestPackVersion(entry, profileId = null) {
+    if (profileId) {
+      const ctx = await this.gameContext(profileId);
+      const v = bestVersion(entry, { gameVersion: ctx.versionId, modApi: ctx.modApi });
+      return v ? { version: v, game: ctx } : null;
+    }
+    for (const v of entry.versions) {
+      if (semver.prerelease(v.version) && entry.versions.some((x) => !semver.prerelease(x.version))) continue;
+      const game = await this.compatibleVersion({ gameVersions: v.gameVersions || undefined, modApi: v.modApi || undefined });
+      if (game) return { version: v, game };
+    }
+    return null;
+  }
+
+  /**
+   * Install a mod from the catalog into an installation, with its required
+   * dependencies. Already-installed mods that satisfy a dependency are kept.
+   * Returns { installed: [{ id, name, version }], enabled: [ids] }.
+   */
+  async installCatalogMod(profileId, modId, { want } = {}) {
+    await this.catalog.get();
+    const ctx = await this.gameContext(profileId);
+    if (!ctx.modApi) throw new Error(`Game ${ctx.versionId || '(unknown)'} does not support mods`);
+    const gameDir = this.gameDir(profileId);
+    const installed = new Map(this.mods.list(gameDir).filter((m) => m.manifest).map((m) => [m.manifest.id, m]));
+    const plan = new Map(); // id -> { entry, version }
+    const enable = [];
+    const visit = (id, range, requiredBy, force) => {
+      if (plan.has(id)) {
+        if (range && !semver.satisfies(plan.get(id).version.version, range, { includePrerelease: true })) {
+          throw new Error(`${requiredBy} needs ${id} ${range}, which conflicts with another mod's needs`);
+        }
+        return;
+      }
+      const inst = installed.get(id);
+      if (!force && inst && (!range || semver.satisfies(inst.manifest.version, range, { includePrerelease: true }))) {
+        if (!inst.enabled) enable.push(inst);
+        return;
+      }
+      const entry = this.catalog.mod(id);
+      if (!entry) throw new Error(requiredBy ? `${requiredBy} requires "${id}", which is not in any mod source` : `"${id}" is not in any mod source`);
+      const version = bestVersion(entry, { gameVersion: ctx.versionId, modApi: ctx.modApi, want: range || undefined });
+      if (!version) {
+        throw new Error(`No version of ${entry.name}${range ? ` matching ${range}` : ''} works with game ${ctx.versionId} (mod API ${ctx.modApi})`);
+      }
+      plan.set(id, { entry, version });
+      for (const [dep, r] of Object.entries(version.dependencies)) visit(dep, r, entry.name, false);
+    };
+    visit(modId, want || null, null, true);
+    // Download everything first, so a failed download changes nothing.
+    const files = [];
+    for (const [id, { entry, version }] of plan) files.push({ id, name: entry.name, version: version.version, file: await this.catalog.download(version, 'mod') });
+    for (const f of files) {
+      const prev = installed.get(f.id);
+      const { file } = this.mods.install(gameDir, f.file);
+      if (prev && !prev.enabled) this.mods.setEnabled(gameDir, file, false); // an update keeps a disabled mod disabled
+    }
+    for (const m of enable) this.mods.setEnabled(gameDir, m.file, true);
+    return { installed: files.map(({ id, name, version }) => ({ id, name, version })), enabled: enable.map((m) => m.manifest.id) };
+  }
+
+  /** Update mods that have newer compatible catalog versions (all, or the given ids). Pack mods update with their pack. */
+  async updateCatalogMods(profileId, ids = null) {
+    const b = await this.browse(profileId);
+    const todo = b.mods.filter((m) => m.update && !m.installed.fromPack && (!ids || ids.includes(m.id)));
+    const updated = [];
+    for (const m of todo) updated.push(...(await this.installCatalogMod(profileId, m.id)).installed);
+    return { updated };
+  }
+
+  /**
+   * Install a modpack from the catalog: into an installation (an update when it
+   * already has the pack) or, without profileId, as a new installation.
+   */
+  async installCatalogModpack(packId, { profileId = null } = {}) {
+    await this.catalog.get();
+    const entry = this.catalog.modpack(packId);
+    if (!entry) throw new Error(`"${packId}" is not in any modpack source`);
+    const best = await this.bestPackVersion(entry, profileId);
+    if (!best) {
+      const err = new Error(profileId
+        ? `No version of ${entry.name} works with this installation's game version`
+        : `No available game version can run ${entry.name}. Check your version source in Settings.`);
+      err.code = 'NO_COMPATIBLE_VERSION';
+      throw err;
+    }
+    const file = await this.catalog.download(best.version, 'modpack');
+    return this.installModpack(file, { profileId });
   }
 
   /**

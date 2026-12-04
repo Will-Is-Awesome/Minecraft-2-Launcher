@@ -17,6 +17,7 @@ const PROFILE_DEFAULTS = Object.freeze({
   extraArgs: '',            // extra command-line arguments, space separated, quotes supported
   env: {},
   modsEnabled: true,
+  modpack: null,            // { id, name, version } when made from a modpack
 });
 
 const ICONS = ['grass', 'stone', 'dirt', 'sand', 'wood', 'leaves', 'brick', 'gold', 'diamond', 'tnt'];
@@ -56,6 +57,12 @@ function sanitize(input, base) {
     }
   }
   if (input.modsEnabled !== undefined) p.modsEnabled = Boolean(input.modsEnabled);
+  if (input.modpack !== undefined) {
+    const m = input.modpack;
+    p.modpack = m && typeof m === 'object' && typeof m.id === 'string'
+      ? { id: m.id.slice(0, 64), name: String(m.name || m.id).slice(0, 64), version: String(m.version || '').slice(0, 32) }
+      : null;
+  }
   return p;
 }
 
