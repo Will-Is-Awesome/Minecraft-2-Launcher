@@ -1,0 +1,118 @@
+name: Release
+
+# Builds the launcher for Windows, macOS and Linux and publishes it as a GitHub Release.
+# - Merging into main publishes the version in package.json if there's no release for it
+#   yet (tag v<version>, created on the merged commit). Every other merge stops after a
+#   quick check.
+# - Pushing a tag like v0.5.0 (matching package.json) does the same.
+# - Running the workflow by hand only builds and uploads the files as artifacts.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        name: Is this version released yet?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          publish=false
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+              exit 1
+            fi
+            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" > /dev/null 2>&1; then
+              echo "Launcher $version is already released; nothing to publish."
+            else
+              echo "Launcher $version isn't released yet; releasing it."
+              publish=true
+            fi
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            args: --win nsis zip --x64
+          - os: macos-latest
+            args: --mac dmg --x64 --arm64
+          - os: ubuntu-latest
+            args: --linux AppImage deb --x64
+    runs-on: ${{ matrix.os }}
+    env:
+      # No signing certificates yet: build unsigned instead of looking for one.
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npx electron-builder ${{ matrix.args }} --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ matrix.os }}
+          path: |
+            dist/*.exe
+            dist/*.zip
+            dist/*.dmg
+            dist/*.AppImage
+            dist/*.deb
+          if-no-files-found: error
+
+  release:
+    needs: [check, build]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls -la files
+          pre=""
+          case "$VERSION" in *-*) pre="--prerelease" ;; esac
+          gh release create "v$VERSION" files/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Block Haven Launcher $VERSION" $pre --notes "$(cat <<NOTES
+          Download the launcher for your computer:
+
+          - **Windows**: \`Block-Haven-Launcher-Setup-$VERSION.exe\` (installer), or the \`-win-x64.zip\` to run without installing.
+          - **macOS**: the \`.dmg\` for your Mac (\`arm64\` for Apple Silicon, \`x64\` for Intel).
+          - **Linux**: the \`.AppImage\` (mark it executable and run it), or the \`.deb\`.
+
+          The builds aren't code-signed yet. Windows SmartScreen may warn on first run: choose "More info", then "Run anyway". On macOS, right-click the app and choose Open the first time; if macOS says the app is damaged, run \`xattr -cr "/Applications/Block Haven Launcher.app"\` in Terminal and open it again.
+          NOTES
+          )"
