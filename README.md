@@ -10,20 +10,20 @@ The desktop launcher for **Minecraft 2 "Block Haven"**. Like other modern game l
 - **Install modpacks**: import a pack zip as a new installation on a compatible game version. You can later update it in place (mods you added and mods you turned off are left as they are) or remove it. You can also export an installation's mods as a pack.
 - See the game's output in a **console**, with logs saved to disk, and stop a running game.
 - **Get new game versions**: when a new release comes out, the launcher asks whether to install it. Snapshots, betas and alphas are never offered; players install those from Versions. The player can say no (it won't ask about that version again), install it and keep the older versions, or install it and replace them. Replacing moves installations from an older release to the new one and uninstalls the older releases; snapshots, betas and alphas stay. An installation whose mods don't load on the new version stays on its version. Settings can make the choice permanent.
-- **Update itself**: the launcher checks for a new release when it starts. The Windows installer version, the AppImage and the `.deb` download it and install it on restart. On macOS, and with the Windows zip, it opens the download page, because macOS only lets signed apps update themselves.
+- **Update itself**: the launcher checks for a new release when it starts. On Windows, and with the AppImage and the `.deb`, it downloads the new version and installs it on restart. On macOS it opens the download page, because macOS only lets signed apps update themselves.
 - Change **settings**: player name, version source, which version types are shown, what the launcher does after the game starts, and updates.
 
 Built with Electron. The backend (`src/core/`) has no Electron dependency and is covered by tests.
 
 ## Download
 
-Get the launcher for Windows, macOS or Linux from the [Releases page](https://github.com/Will-Is-Awesome/Minecraft-2-Launcher/releases/latest). The builds aren't code-signed yet, so Windows and macOS warn the first time you open them; the release notes say how to get past that.
+Get the launcher for Windows, macOS or Linux from the [Releases page](https://github.com/Will-Is-Awesome/Minecraft-2-Launcher/releases/latest). On Windows, download `Block-Haven-Launcher-Setup-<version>.exe` and run it: it installs the launcher for your user (no administrator rights needed), adds Desktop and Start menu shortcuts, and starts it. Uninstall it from Windows Settings → Apps; your installations, worlds and mods are kept. The builds aren't code-signed yet, so Windows and macOS warn the first time you open them; the release notes say how to get past that.
 
 ## Releasing
 
 Bump `version` in `package.json` in a pull request and merge it. The **Release** workflow (`.github/workflows/release.yml`) checks whether that version has a release yet. If not, it builds on GitHub's Windows, macOS and Linux machines and creates the release `v<version>` on the merged commit with:
 
-- Windows: installer (`Block-Haven-Launcher-Setup-<version>.exe`) and portable zip
+- Windows: installer (`Block-Haven-Launcher-Setup-<version>.exe`)
 - macOS: `.dmg` for Apple Silicon and for Intel
 - Linux: AppImage and `.deb`
 

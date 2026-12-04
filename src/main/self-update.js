@@ -14,7 +14,7 @@ const { checkLauncherRelease, updateMode } = require('../core/launcher-updates')
 function detectMode() {
   let packageType = null;
   try { packageType = fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim(); } catch { /* not a package */ }
-  // The NSIS installer puts its uninstaller next to the program; the zip has none.
+  // The installer puts its uninstaller next to the program; an unpacked copy has none.
   const exeDir = path.dirname(process.execPath);
   const hasUninstaller = process.platform === 'win32'
     && fs.existsSync(exeDir) && fs.readdirSync(exeDir).some((f) => /^Uninstall .*\.exe$/i.test(f));

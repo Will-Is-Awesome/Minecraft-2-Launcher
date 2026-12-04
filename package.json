@@ -52,6 +52,14 @@
       "maintainer": "Block Haven"
     },
     "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Block Haven Launcher",
+      "uninstallDisplayName": "Block Haven Launcher",
+      "deleteAppDataOnUninstall": false,
       "artifactName": "Block-Haven-Launcher-Setup-${version}.${ext}"
     },
     "artifactName": "Block-Haven-Launcher-${version}-${os}-${arch}.${ext}"

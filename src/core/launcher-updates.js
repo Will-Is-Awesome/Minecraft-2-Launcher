@@ -35,7 +35,7 @@ async function checkLauncherRelease({ currentVersion, repo, fetchImpl = fetch, t
  * How this copy of the launcher can update itself:
  *   'auto'   download and install the new version (Windows installer, AppImage, .deb)
  *   'manual' open the download page (macOS builds aren't signed, which macOS requires
- *            for self-updates; the Windows zip and unpacked copies have no installer)
+ *            for self-updates; a copy run from an unpacked folder has no installer)
  *   'none'   development copy
  */
 function updateMode({ packaged, platform, env = {}, hasUninstaller = false, packageType = null }) {
