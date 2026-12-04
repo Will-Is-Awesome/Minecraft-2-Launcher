@@ -1,0 +1,150 @@
+'use strict';
+// Electron main process: window, IPC bridge to the launcher backend.
+const path = require('path');
+const fs = require('fs');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+
+const DEV = process.argv.includes('--dev');
+if (DEV && !process.env.BLOCKHAVEN_HOME) {
+  // Keep development data away from a real install.
+  process.env.BLOCKHAVEN_HOME = path.join(__dirname, '..', '..', '.dev-home');
+}
+
+const { Launcher } = require('../core/launcher');
+const pkg = require('../../package.json');
+
+const launcher = new Launcher({ launcherVersion: pkg.version });
+
+if (DEV && !launcher.settings.get().manifestUrl) {
+  const devManifest = path.join(__dirname, '..', '..', 'dev-repo', 'version_manifest.json');
+  if (fs.existsSync(devManifest)) launcher.settings.update({ manifestUrl: devManifest });
+}
+
+let win = null;
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1180,
+    height: 740,
+    minWidth: 960,
+    minHeight: 600,
+    backgroundColor: '#14161c',
+    title: 'Block Haven Launcher',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  // Open external links in the browser, never inside the launcher.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+}
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+launcher.on('progress', (p) => send('bh:progress', p));
+launcher.on('log', (p) => send('bh:log', p));
+launcher.on('game', (p) => {
+  send('bh:game', p);
+  if (p.state === 'exited' && win && win.isMinimized() && launcher.runningGames().length === 0) win.restore();
+});
+
+// Errors cross IPC as plain objects so the renderer keeps code/issues.
+function handle(name, fn) {
+  ipcMain.handle(`bh:${name}`, async (_event, ...args) => {
+    try {
+      return { ok: true, value: await fn(...args) };
+    } catch (err) {
+      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null } };
+    }
+  });
+}
+
+handle('getInfo', () => ({ launcherVersion: pkg.version, dev: DEV, home: launcher.paths.home, platform: process.platform, arch: process.arch }));
+handle('getSettings', () => launcher.settings.get());
+handle('updateSettings', (patch) => launcher.settings.update(patch));
+
+handle('listProfiles', () => ({ profiles: launcher.profiles.list(), selected: launcher.profiles.selectedId() }));
+handle('createProfile', (input) => launcher.profiles.create(input));
+handle('updateProfile', (id, input) => launcher.profiles.update(id, input));
+handle('duplicateProfile', (id) => launcher.profiles.duplicate(id));
+handle('deleteProfile', async (id, { deleteFiles = false } = {}) => {
+  const profile = launcher.profiles.get(id);
+  const dir = launcher.profiles.gameDirFor(profile);
+  launcher.profiles.remove(id);
+  // Only delete files in the launcher-managed default folder, never a custom one.
+  if (deleteFiles && !profile.gameDir && dir.startsWith(launcher.paths.instances)) fs.rmSync(dir, { recursive: true, force: true });
+});
+handle('selectProfile', (id) => launcher.profiles.select(id));
+
+handle('listVersions', (opts) => launcher.listVersions(opts));
+handle('installVersion', (id) => launcher.installVersion(id).then(() => true));
+handle('cancelInstall', (id) => launcher.installer.cancel(id));
+handle('uninstallVersion', (id) => launcher.uninstallVersion(id));
+handle('versionDetails', (id) => launcher.versions.versionJson(id));
+
+handle('listMods', (profileId) => launcher.modsFor(profileId));
+handle('setModEnabled', (profileId, file, enabled) => launcher.mods.setEnabled(launcher.gameDir(profileId), file, enabled));
+handle('removeMod', (profileId, file, enabled) => launcher.mods.remove(launcher.gameDir(profileId), file, enabled));
+handle('addModFiles', async (profileId) => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Add mods',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Block Haven mods', extensions: ['bhmod'] }],
+  });
+  const added = [];
+  const failed = [];
+  for (const file of r.canceled ? [] : r.filePaths) {
+    try { added.push(launcher.mods.install(launcher.gameDir(profileId), file).manifest.name); } catch (err) { failed.push(`${path.basename(file)}: ${err.message}`); }
+  }
+  return { added, failed };
+});
+
+handle('launch', async (profileId, opts) => {
+  const result = await launcher.launch(profileId, opts);
+  const { afterLaunch } = launcher.settings.get();
+  if (afterLaunch === 'minimize' && win) win.minimize();
+  if (afterLaunch === 'close') setTimeout(() => app.quit(), 500);
+  return { runId: result.runId, versionId: result.versionId, logFile: result.logFile };
+});
+handle('stopGame', (runId) => launcher.stop(runId));
+handle('runningGames', () => launcher.runningGames());
+
+handle('openPath', async (which, profileId) => {
+  const target = {
+    home: launcher.paths.home,
+    logs: launcher.paths.logs,
+    gameDir: profileId && launcher.gameDir(profileId),
+    mods: profileId && path.join(launcher.gameDir(profileId), 'mods'),
+  }[which];
+  if (!target) throw new Error(`Unknown folder: ${which}`);
+  fs.mkdirSync(target, { recursive: true });
+  const err = await shell.openPath(target);
+  if (err) throw new Error(err);
+});
+handle('pickFolder', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+  return r.canceled ? null : r.filePaths[0];
+});
+handle('pickManifestFile', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Version manifest', extensions: ['json'] }] });
+  return r.canceled ? null : r.filePaths[0];
+});
+
+app.whenReady().then(() => {
+  createWindow();
+  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

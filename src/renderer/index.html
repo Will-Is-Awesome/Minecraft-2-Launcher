@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:;">
+  <title>Block Haven Launcher</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <nav class="sidebar">
+      <div class="brand">
+        <div class="brand-mark block block-grass"></div>
+        <div>
+          <div class="brand-name">Block Haven</div>
+          <div class="brand-sub">Minecraft 2 Launcher</div>
+        </div>
+      </div>
+      <button class="nav-item active" data-page="play"><span class="nav-ico">▶</span>Play</button>
+      <button class="nav-item" data-page="installations"><span class="nav-ico">▤</span>Installations</button>
+      <button class="nav-item" data-page="mods"><span class="nav-ico">✦</span>Mods</button>
+      <button class="nav-item" data-page="versions"><span class="nav-ico">⇩</span>Versions</button>
+      <button class="nav-item" data-page="console"><span class="nav-ico">›_</span>Console<span class="badge hidden" id="console-badge"></span></button>
+      <div class="sidebar-spacer"></div>
+      <button class="nav-item" data-page="settings"><span class="nav-ico">⚙</span>Settings</button>
+      <div class="player-chip" id="player-chip" title="Player name (change in Settings)">
+        <div class="avatar block block-dirt"></div><span id="player-name">Player</span>
+      </div>
+    </nav>
+
+    <main class="content">
+      <!-- PLAY -->
+      <section class="page active" id="page-play">
+        <div class="hero">
+          <div class="hero-sky"></div>
+          <div class="hero-land"></div>
+          <div class="hero-text">
+            <h1>Block Haven</h1>
+            <p id="hero-version">&nbsp;</p>
+          </div>
+        </div>
+        <div class="play-columns">
+          <div class="card news" id="news-card">
+            <h3>What's new</h3>
+            <div id="news-body" class="muted">Loading…</div>
+          </div>
+          <div class="card running hidden" id="running-card">
+            <h3>Running</h3>
+            <div id="running-list"></div>
+          </div>
+        </div>
+        <div class="play-bar">
+          <div class="profile-picker">
+            <div class="block" id="play-profile-icon"></div>
+            <div class="profile-picker-text">
+              <select id="play-profile" aria-label="Installation"></select>
+              <div class="muted small" id="play-profile-version"></div>
+            </div>
+          </div>
+          <div class="play-center">
+            <button class="play-button" id="play-button">PLAY</button>
+            <div class="progress hidden" id="play-progress"><div class="progress-fill"></div></div>
+            <div class="muted small" id="play-status">&nbsp;</div>
+          </div>
+          <div class="play-side">
+            <label class="check"><input type="checkbox" id="play-safe-mode"> Safe mode (no mods)</label>
+          </div>
+        </div>
+      </section>
+
+      <!-- INSTALLATIONS -->
+      <section class="page" id="page-installations">
+        <header class="page-head">
+          <h2>Installations</h2>
+          <div class="grow"></div>
+          <input type="search" id="inst-search" placeholder="Search installations">
+          <button class="btn primary" id="inst-new">+ New installation</button>
+        </header>
+        <div class="list" id="inst-list"></div>
+      </section>
+
+      <!-- MODS -->
+      <section class="page" id="page-mods">
+        <header class="page-head">
+          <h2>Mods</h2>
+          <select id="mods-profile" aria-label="Installation"></select>
+          <div class="grow"></div>
+          <button class="btn" id="mods-refresh">Refresh</button>
+          <button class="btn" id="mods-open">Open mods folder</button>
+          <button class="btn primary" id="mods-add">+ Add mods</button>
+        </header>
+        <div class="mods-status" id="mods-status"></div>
+        <div class="issues hidden" id="mods-issues"></div>
+        <div class="list" id="mods-list"></div>
+      </section>
+
+      <!-- VERSIONS -->
+      <section class="page" id="page-versions">
+        <header class="page-head">
+          <h2>Versions</h2>
+          <div class="chips" id="version-filters">
+            <button class="chip active" data-type="release">Releases</button>
+            <button class="chip" data-type="snapshot">Snapshots</button>
+            <button class="chip" data-type="old">Beta &amp; Alpha</button>
+            <button class="chip" data-type="installed">Installed only</button>
+          </div>
+          <div class="grow"></div>
+          <button class="btn" id="versions-refresh">Refresh</button>
+        </header>
+        <div class="banner hidden" id="versions-banner"></div>
+        <div class="list" id="versions-list"></div>
+      </section>
+
+      <!-- CONSOLE -->
+      <section class="page" id="page-console">
+        <header class="page-head">
+          <h2>Console</h2>
+          <div class="grow"></div>
+          <button class="btn" id="console-logs">Open logs folder</button>
+          <button class="btn" id="console-clear">Clear</button>
+        </header>
+        <pre class="console" id="console-out"></pre>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="page" id="page-settings">
+        <header class="page-head"><h2>Settings</h2></header>
+        <form class="settings" id="settings-form" autocomplete="off">
+          <fieldset>
+            <legend>Player</legend>
+            <label>Player name <input name="playerName" maxlength="32" required></label>
+            <p class="hint">Accounts and online sign-in are not available yet; this name is passed to the game.</p>
+          </fieldset>
+          <fieldset>
+            <legend>Game versions</legend>
+            <label>Version source
+              <div class="row">
+                <input name="manifestUrl" placeholder="https://…/version_manifest.json or a local file">
+                <button type="button" class="btn" id="settings-browse-manifest">Browse…</button>
+              </div>
+            </label>
+            <p class="hint">Where the launcher finds the list of Block Haven versions.</p>
+            <label class="check"><input type="checkbox" name="showSnapshots"> Show snapshots in installation version lists</label>
+            <label class="check"><input type="checkbox" name="showOldVersions"> Show beta and alpha versions</label>
+          </fieldset>
+          <fieldset>
+            <legend>Launching</legend>
+            <label>After the game starts
+              <select name="afterLaunch">
+                <option value="keep-open">Keep the launcher open</option>
+                <option value="minimize">Minimize the launcher</option>
+                <option value="close">Close the launcher</option>
+              </select>
+            </label>
+            <label class="check"><input type="checkbox" name="openConsoleOnLaunch"> Switch to the console when the game starts</label>
+          </fieldset>
+          <fieldset>
+            <legend>About</legend>
+            <p class="muted" id="about-text"></p>
+            <button type="button" class="btn" id="settings-open-home">Open launcher folder</button>
+          </fieldset>
+          <div class="settings-actions"><button class="btn primary" type="submit">Save settings</button></div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- Installation editor -->
+  <dialog id="inst-dialog" class="modal">
+    <form method="dialog" id="inst-form" autocomplete="off">
+      <h3 id="inst-dialog-title">New installation</h3>
+      <div class="form-grid">
+        <label class="span2">Name <input name="name" maxlength="48" required></label>
+        <div class="span2">
+          <div class="label">Icon</div>
+          <div class="icon-picker" id="icon-picker"></div>
+        </div>
+        <label class="span2">Version <select name="version" id="inst-version"></select></label>
+        <label class="span2">Game directory
+          <div class="row">
+            <input name="gameDir" placeholder="Default (managed by the launcher)">
+            <button type="button" class="btn" id="inst-browse">Browse…</button>
+          </div>
+        </label>
+        <label>Width <input name="width" type="number" min="320" max="16384"></label>
+        <label>Height <input name="height" type="number" min="240" max="16384"></label>
+        <label class="check span2"><input type="checkbox" name="fullscreen"> Start in fullscreen</label>
+        <label class="span2">Memory: <span id="mem-label"></span>
+          <input name="memoryMb" type="range" min="1024" max="16384" step="512">
+        </label>
+        <label class="check span2"><input type="checkbox" name="modsEnabled"> Load mods for this installation</label>
+        <details class="span2">
+          <summary>More options</summary>
+          <label>Extra game arguments <input name="extraArgs" placeholder='e.g. --x-debug --world "My World"'></label>
+          <label>Environment variables (one KEY=value per line) <textarea name="env" rows="3"></textarea></label>
+        </details>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="save" id="inst-save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Generic confirm / choice dialog -->
+  <dialog id="choice-dialog" class="modal">
+    <form method="dialog">
+      <h3 id="choice-title"></h3>
+      <div id="choice-body"></div>
+      <div class="modal-actions" id="choice-actions"></div>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts"></div>
+  <script src="app.js"></script>
+</body>
+</html>
