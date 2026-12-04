@@ -20,6 +20,15 @@ if (DEV && !launcher.settings.get().manifestUrl) {
   if (fs.existsSync(devManifest)) launcher.settings.update({ manifestUrl: devManifest });
 }
 
+// Dev mode browses the local sample catalog unless the sources were changed.
+if (DEV) {
+  const devIndex = path.join(__dirname, '..', '..', 'dev-repo', 'content-index.json');
+  const { DEFAULT_SETTINGS } = require('../core/settings');
+  if (fs.existsSync(devIndex) && JSON.stringify(launcher.settings.get().contentSources) === JSON.stringify(DEFAULT_SETTINGS.contentSources)) {
+    launcher.settings.update({ contentSources: [devIndex] });
+  }
+}
+
 let win = null;
 
 function createWindow() {
@@ -144,6 +153,18 @@ handle('exportModpack', async (profileId, meta = {}) => {
   const out = await launcher.exportModpack(profileId, r.filePath, meta);
   shell.showItemInFolder(out.file);
   return { file: path.basename(out.file), mods: out.mods.length };
+});
+
+handle('browseCatalog', (profileId, opts) => launcher.browse(profileId || null, opts));
+handle('installCatalogMod', (profileId, modId) => launcher.installCatalogMod(profileId, modId));
+handle('updateCatalogMods', (profileId, ids) => launcher.updateCatalogMods(profileId, ids || null));
+handle('installCatalogModpack', async (packId, opts = {}) => {
+  const r = await launcher.installCatalogModpack(packId, { profileId: opts.profileId || null });
+  return { profile: r.profile, result: r.result };
+});
+handle('openExternal', async (url) => {
+  if (typeof url !== 'string' || !/^https:\/\//i.test(url)) throw new Error('Only https links can be opened');
+  await shell.openExternal(url);
 });
 
 handle('launch', async (profileId, opts) => {

@@ -19,6 +19,7 @@
       <button class="nav-item active" data-page="play"><span class="nav-ico">▶</span>Play</button>
       <button class="nav-item" data-page="installations"><span class="nav-ico">▤</span>Installations</button>
       <button class="nav-item" data-page="mods"><span class="nav-ico">✦</span>Mods</button>
+      <button class="nav-item" data-page="browse"><span class="nav-ico">⌕</span>Browse</button>
       <button class="nav-item" data-page="versions"><span class="nav-ico">⇩</span>Versions</button>
       <button class="nav-item" data-page="console"><span class="nav-ico">›_</span>Console<span class="badge hidden" id="console-badge"></span></button>
       <div class="sidebar-spacer"></div>
@@ -93,8 +94,27 @@
         </header>
         <div class="mods-status" id="mods-status"></div>
         <div class="pack-banner hidden" id="mods-pack"></div>
+        <div class="pack-banner hidden" id="mods-updates"></div>
         <div class="issues hidden" id="mods-issues"></div>
         <div class="list" id="mods-list"></div>
+      </section>
+
+      <!-- BROWSE -->
+      <section class="page" id="page-browse">
+        <header class="page-head">
+          <h2>Browse</h2>
+          <div class="chips" id="browse-tabs">
+            <button class="chip active" data-tab="mods">Mods</button>
+            <button class="chip" data-tab="modpacks">Modpacks</button>
+          </div>
+          <div class="grow"></div>
+          <input type="search" id="browse-search" placeholder="Search">
+          <label class="browse-target" id="browse-target">Install into <select id="browse-profile" aria-label="Install into"></select></label>
+          <button class="btn" id="browse-refresh">Refresh</button>
+        </header>
+        <div class="banner hidden" id="browse-banner"></div>
+        <div class="list" id="browse-list"><div class="empty">Loading…</div></div>
+        <p class="muted small browse-sources" id="browse-sources"></p>
       </section>
 
       <!-- VERSIONS -->
@@ -145,6 +165,14 @@
             <p class="hint">Where the launcher finds the list of Block Haven versions.</p>
             <label class="check"><input type="checkbox" name="showSnapshots"> Show snapshots in installation version lists</label>
             <label class="check"><input type="checkbox" name="showOldVersions"> Show beta and alpha versions</label>
+          </fieldset>
+          <fieldset>
+            <legend>Mod and modpack sources</legend>
+            <label>Sources (one per line)
+              <textarea name="contentSources" rows="3" spellcheck="false"></textarea>
+            </label>
+            <p class="hint">Catalogs (index.json) the Browse page lists mods and modpacks from. They must be https:// links or files on this computer. If two sources have the same mod, the first one is used.</p>
+            <div><button type="button" class="btn small" id="settings-reset-sources">Use the official sources</button></div>
           </fieldset>
           <fieldset>
             <legend>Launching</legend>

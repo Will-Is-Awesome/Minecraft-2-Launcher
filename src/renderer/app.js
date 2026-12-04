@@ -13,6 +13,7 @@ const state = {
   running: [],
   versionFilter: 'release',
   modsProfile: null,
+  browse: { tab: 'mods', profile: null, data: null, busy: new Set() },
   unreadLogs: 0,
 };
 
@@ -112,6 +113,7 @@ function showPage(name) {
   $$('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${name}`));
   if (name === 'console') { state.unreadLogs = 0; updateConsoleBadge(); }
   if (name === 'mods') renderMods();
+  if (name === 'browse') renderBrowse();
   if (name === 'versions') renderVersions();
   if (name === 'installations') renderInstallations();
   if (name === 'settings') renderSettings();
@@ -426,6 +428,7 @@ async function renderMods() {
       } }, 'Remove pack'));
   }
   const fromPack = new Set(pack ? pack.mods.map((m) => m.id) : []);
+  renderModUpdates(profile, pack);
 
   const issuesBox = $('#mods-issues');
   if (info.issues.length) {
@@ -491,6 +494,162 @@ $('#mods-add').addEventListener('click', async () => {
 });
 
 $('#mods-export').addEventListener('click', () => exportModpack(state.modsProfile));
+
+// Updates from the mod sources, shown above the mod list (checked quietly in the background).
+async function renderModUpdates(profile, pack) {
+  const box = $('#mods-updates');
+  const b = await safe(() => bh.browseCatalog(profile.id), { quiet: true });
+  if (!b || state.modsProfile !== profile.id) return;
+  const mods = b.mods.filter((m) => m.update && !m.installed.fromPack);
+  const packEntry = pack && b.modpacks.find((p) => p.id === pack.id);
+  const packUpdate = packEntry && packEntry.installedIn.find((i) => i.profileId === profile.id && i.update);
+  box.classList.toggle('hidden', !mods.length && !packUpdate);
+  box.classList.add('updates');
+  const parts = [];
+  if (packUpdate) {
+    parts.push(el('span', {}, `${packEntry.name} ${packEntry.best.version} is available`),
+      el('button', { class: 'btn small primary', onclick: (e) => installPackFromCatalog(packEntry, profile.id, e.currentTarget) }, 'Update pack'));
+  }
+  if (mods.length) {
+    parts.push(el('span', {}, `${mods.length} mod update${mods.length === 1 ? '' : 's'}: ${mods.map((m) => `${m.name} ${m.best.version}`).join(', ')}`),
+      el('button', { class: 'btn small primary', onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        const r = await safe(() => bh.updateCatalogMods(profile.id));
+        if (r) toast(`Updated ${r.updated.map((m) => `${m.name} ${m.version}`).join(', ')}`);
+        renderMods();
+      } }, 'Update all'));
+  }
+  box.replaceChildren(...parts);
+}
+
+// ---------- browse ----------
+async function renderBrowse({ refresh = false } = {}) {
+  const sel = $('#browse-profile');
+  if (!state.profiles.some((p) => p.id === state.browse.profile)) state.browse.profile = state.modsProfile || state.selected;
+  sel.replaceChildren(...state.profiles.map((p) => el('option', { value: p.id, selected: p.id === state.browse.profile }, p.name)));
+  $('#browse-target').classList.toggle('hidden', state.browse.tab !== 'mods');
+  if (refresh || !state.browse.data || state.browse.data.profileId !== state.browse.profile) {
+    if (!state.browse.data) $('#browse-list').replaceChildren(el('div', { class: 'empty' }, 'Loading…'));
+    const data = await safe(() => bh.browseCatalog(state.browse.profile, { refresh }));
+    if (!data) return;
+    state.browse.data = { ...data, profileId: state.browse.profile };
+  }
+  const d = state.browse.data;
+  const banner = $('#browse-banner');
+  const bad = d.sources.filter((s) => !s.ok);
+  banner.classList.toggle('hidden', !bad.length);
+  banner.classList.toggle('error', bad.some((s) => !s.offline));
+  banner.replaceChildren(...bad.map((s) => el('div', {}, s.offline
+    ? `${s.name}: offline, showing the last copy (${s.error})`
+    : `Could not load ${s.url}: ${s.error}`)));
+  $('#browse-sources').textContent = d.sources.length
+    ? `Sources: ${d.sources.map((s) => `${s.name} (${s.mods} mods, ${s.modpacks} modpacks)`).join(' · ')}. Change them in Settings.`
+    : 'No sources configured. Add one in Settings.';
+  const q = $('#browse-search').value.trim().toLowerCase();
+  const match = (e) => !q || `${e.name} ${e.id} ${e.description} ${(e.authors || []).join(' ')}`.toLowerCase().includes(q);
+  const list = $('#browse-list');
+  const rows = state.browse.tab === 'mods' ? d.mods.filter(match).map(browseModRow) : d.modpacks.filter(match).map(browsePackRow);
+  list.replaceChildren(...(rows.length ? rows : [el('div', { class: 'empty' }, q ? 'Nothing matches your search.' : `No ${state.browse.tab} in your sources.`)]));
+}
+
+function needsText(n) {
+  return [n.gameVersions && `game ${n.gameVersions}`, n.modApi && `mod API ${n.modApi}`].filter(Boolean).join(', ');
+}
+
+function browseModRow(m) {
+  const d = state.browse.data;
+  const installedIds = new Set(d.mods.filter((x) => x.installed).map((x) => x.id));
+  const deps = m.best ? Object.keys(m.best.dependencies || {}) : [];
+  const missing = deps.filter((id) => !installedIds.has(id));
+  const busy = state.browse.busy.has(`mod:${m.id}`);
+  let actions;
+  if (busy) actions = [el('span', { class: 'muted small' }, 'Installing…')];
+  else if (m.installed && m.update) {
+    actions = [el('span', { class: 'muted small' }, `${m.installed.version} installed`),
+      el('button', { class: 'btn small primary', onclick: () => installModFromCatalog(m) }, `Update to ${m.best.version}`)];
+  } else if (m.installed) {
+    actions = [el('span', { class: 'tag ok' }, m.installed.fromPack ? `in pack · ${m.installed.version}` : `installed · ${m.installed.version}`)];
+    if (!m.installed.enabled) actions.push(el('span', { class: 'tag' }, 'disabled'));
+  } else if (m.best) {
+    actions = [el('button', { class: 'btn small primary', title: missing.length ? `Also installs ${missing.join(', ')}` : '', onclick: () => installModFromCatalog(m) },
+      missing.length ? `Install (+${missing.length})` : 'Install')];
+  } else {
+    actions = [el('span', { class: 'tag warn', title: d.context ? `This installation runs game ${d.context.versionId} (mod API ${d.context.modApi || 'none'})` : '' }, `needs ${needsText(m.needs) || 'a newer game'}`)];
+  }
+  return el('div', { class: 'row-item' },
+    el('div', { class: 'mod-icon', style: `background:${modColor(m.id)}` }, m.name[0].toUpperCase()),
+    el('div', { class: 'row-main' },
+      el('div', { class: 'row-title' }, m.name, el('span', { class: 'muted small' }, m.latest), el('span', { class: 'tag source', title: m.source.url }, m.source.name)),
+      el('div', { class: 'row-sub wrap' }, [m.description,
+        m.authors.length ? `by ${m.authors.join(', ')}` : null,
+        deps.length ? `requires ${deps.join(', ')}` : null].filter(Boolean).join(' · '))),
+    el('div', { class: 'row-actions' }, actions));
+}
+
+function browsePackRow(p) {
+  const busy = state.browse.busy.has(`pack:${p.id}`);
+  const actions = [];
+  if (busy) actions.push(el('span', { class: 'muted small' }, 'Installing…'));
+  else {
+    for (const i of p.installedIn) {
+      actions.push(i.update
+        ? el('button', { class: 'btn small', onclick: (e) => installPackFromCatalog(p, i.profileId, e.currentTarget) }, `Update "${i.name}" to ${p.best.version}`)
+        : el('span', { class: 'tag ok', title: `Installed in "${i.name}"` }, `in ${i.name}`));
+    }
+    if (p.best) actions.push(el('button', { class: 'btn small primary', onclick: (e) => installPackFromCatalog(p, null, e.currentTarget) }, p.installedIn.length ? 'Install again' : 'Install'));
+    else actions.push(el('span', { class: 'tag warn' }, `needs ${needsText(p.needs) || 'a newer game'}`));
+  }
+  return el('div', { class: 'row-item' },
+    el('div', { class: 'mod-icon', style: `background:${modColor(p.id)}` }, p.name[0].toUpperCase()),
+    el('div', { class: 'row-main' },
+      el('div', { class: 'row-title' }, p.name, el('span', { class: 'muted small' }, p.latest), el('span', { class: 'tag source', title: p.source.url }, p.source.name)),
+      el('div', { class: 'row-sub wrap' }, [p.description,
+        p.best ? `${p.best.mods} mods · plays on game ${p.best.gameVersion}` : null,
+        p.best && p.best.size ? fmtBytes(p.best.size) : null,
+        p.authors.length ? `by ${p.authors.join(', ')}` : null].filter(Boolean).join(' · '))),
+    el('div', { class: 'row-actions' }, actions));
+}
+
+async function installModFromCatalog(m) {
+  const profileId = state.browse.profile;
+  state.browse.busy.add(`mod:${m.id}`);
+  renderBrowse();
+  const r = await safe(() => bh.installCatalogMod(profileId, m.id));
+  state.browse.busy.delete(`mod:${m.id}`);
+  if (r) {
+    const others = r.installed.filter((x) => x.id !== m.id);
+    toast(`Installed ${m.name}${others.length ? `, with ${others.map((x) => x.name).join(', ')}` : ''}${r.enabled.length ? ` (turned ${r.enabled.join(', ')} back on)` : ''}`);
+  }
+  state.browse.data = null; // re-read installed state
+  renderBrowse();
+}
+
+async function installPackFromCatalog(p, profileId, button) {
+  if (button) button.disabled = true;
+  state.browse.busy.add(`pack:${p.id}`);
+  if ($('#page-browse').classList.contains('active')) renderBrowse();
+  toast(`Downloading ${p.name}…`);
+  const r = await safe(() => bh.installCatalogModpack(p.id, { profileId }));
+  state.browse.busy.delete(`pack:${p.id}`);
+  state.browse.data = null;
+  if (!r) { if ($('#page-browse').classList.contains('active')) renderBrowse(); if (button) button.disabled = false; return; }
+  const { added, updated, removed } = r.result;
+  const parts = [added.length && `${added.length} added`, updated.length && `${updated.length} updated`, removed.length && `${removed.length} removed`].filter(Boolean);
+  toast(`${p.name} is ready in "${r.profile.name}"${parts.length ? ` (${parts.join(', ')})` : ''}`);
+  await refreshProfiles();
+  state.modsProfile = r.profile.id;
+  if (!profileId) { state.selected = r.profile.id; await safe(() => bh.selectProfile(r.profile.id), { quiet: true }); renderPlay(); }
+  showPage('mods');
+}
+
+$$('#browse-tabs .chip').forEach((c) => c.addEventListener('click', () => {
+  state.browse.tab = c.dataset.tab;
+  $$('#browse-tabs .chip').forEach((x) => x.classList.toggle('active', x === c));
+  renderBrowse();
+}));
+$('#browse-search').addEventListener('input', () => renderBrowse());
+$('#browse-profile').addEventListener('change', (e) => { state.browse.profile = e.target.value; renderBrowse(); });
+$('#browse-refresh').addEventListener('click', () => renderBrowse({ refresh: true }));
 
 // ---------- modpacks ----------
 // Import a pack: as a new installation, or (opts.profileId) as an update to one.
@@ -676,6 +835,7 @@ function renderSettings() {
   f.showOldVersions.checked = s.showOldVersions;
   f.afterLaunch.value = s.afterLaunch;
   f.openConsoleOnLaunch.checked = s.openConsoleOnLaunch;
+  f.contentSources.value = (s.contentSources || []).join('\n');
   const i = state.info;
   $('#about-text').textContent = `Block Haven Launcher ${i.launcherVersion}${i.dev ? ' (development mode)' : ''} · ${i.platform}-${i.arch} · Data folder: ${i.home}`;
 }
@@ -690,11 +850,13 @@ $('#settings-form').addEventListener('submit', async (e) => {
     showOldVersions: f.showOldVersions.checked,
     afterLaunch: f.afterLaunch.value,
     openConsoleOnLaunch: f.openConsoleOnLaunch.checked,
+    contentSources: f.contentSources.value.split('\n').map((x) => x.trim()).filter(Boolean),
   }));
   if (!saved) return;
   state.settings = saved;
   toast('Settings saved');
   if (saved.manifestUrl !== before) await safe(() => loadVersions(true));
+  state.browse.data = null;
   renderSettings();
   renderPlay();
 });
@@ -703,6 +865,12 @@ $('#settings-browse-manifest').addEventListener('click', async () => {
   if (file) $('#settings-form').manifestUrl.value = file;
 });
 $('#settings-open-home').addEventListener('click', () => safe(() => bh.openPath('home')));
+$('#settings-reset-sources').addEventListener('click', () => {
+  $('#settings-form').contentSources.value = [
+    'https://raw.githubusercontent.com/Will-Is-Awesome/Blockhaven-Mods/main/repository/index.json',
+    'https://raw.githubusercontent.com/Will-Is-Awesome/Blockhaven-Modpacks/main/repository/index.json',
+  ].join('\n');
+});
 
 // ---------- events from the backend ----------
 bh.on('progress', (p) => {

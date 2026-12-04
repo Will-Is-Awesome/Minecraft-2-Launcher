@@ -159,6 +159,13 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .pack-form { display: grid; grid-template-columns: 1fr 120px; gap: 10px; }
 .pack-form label { display: flex; flex-direction: column; gap: 6px; font-weight: 600; }
 
+/* Browse */
+.browse-target { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.browse-sources { margin-top: 12px; }
+.row-sub.wrap { white-space: normal; }
+.tag.source { text-transform: none; letter-spacing: 0; font-weight: 600; }
+.pack-banner.updates { background: #1f2a1f; border-color: #3c5a3c; }
+
 /* Banner */
 .banner { padding: 10px 14px; border-radius: var(--radius); background: #40371f; color: #f6dc9a; margin-bottom: 12px; }
 .banner.error { background: #4a2323; color: #ffc0bb; }

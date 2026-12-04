@@ -72,11 +72,39 @@ function build(repo = DEFAULT_REPO) {
   for (const f of ['more_ores-1.2.0.bhmod', 'ore_tools-0.4.1.bhmod']) pack.addLocalFile(path.join(modsOut, f), 'mods');
   pack.writeZip(path.join(packsOut, 'ruby_starter-1.0.0.zip'));
 
+  // A content index over the sample mods and pack, for the Browse page.
+  writeContentIndex(repo, modsOut, packsOut);
+
   if (repo === DEFAULT_REPO) {
     console.log(`Dev version repository written to ${repo}`);
     console.log(`Version source: ${path.join(repo, 'version_manifest.json')}`);
   }
   return path.join(repo, 'version_manifest.json');
+}
+
+function writeContentIndex(repo, modsOut, packsOut) {
+  const crypto = require('crypto');
+  const entry = (file, manifest, extra) => {
+    const data = fs.readFileSync(file);
+    return {
+      version: manifest.version, gameVersions: manifest.gameVersions, modApi: manifest.modApi, ...extra,
+      url: path.relative(repo, file).split(path.sep).join('/'),
+      sha256: crypto.createHash('sha256').update(data).digest('hex'), size: data.length,
+    };
+  };
+  const index = { schemaVersion: 1, name: 'Dev samples', description: 'Sample mods and a modpack from tools/build-dev-repo.js', mods: [], modpacks: [] };
+  for (const f of fs.readdirSync(modsOut).sort()) {
+    const file = path.join(modsOut, f);
+    const m = JSON.parse(new AdmZip(file).getEntry('blockhaven.mod.json').getData().toString('utf8'));
+    index.mods.push({ id: m.id, name: m.name, description: m.description, authors: m.authors, license: m.license,
+      versions: [entry(file, m, { dependencies: m.dependencies || {} })] });
+  }
+  for (const f of fs.readdirSync(packsOut).sort()) {
+    const file = path.join(packsOut, f);
+    const p = JSON.parse(new AdmZip(file).getEntry('modpack.json').getData().toString('utf8'));
+    index.modpacks.push({ id: p.id, name: p.name, description: p.description, authors: p.authors, versions: [entry(file, p, { mods: p.mods })] });
+  }
+  fs.writeFileSync(path.join(repo, 'content-index.json'), JSON.stringify(index, null, 2));
 }
 
 if (require.main === module) build();
