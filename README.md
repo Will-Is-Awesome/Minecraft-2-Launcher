@@ -13,6 +13,20 @@ The desktop launcher for **Minecraft 2 "Block Haven"**. Like other modern game l
 
 Built with Electron. The backend (`src/core/`) has no Electron dependency and is covered by tests.
 
+## Download
+
+Get the launcher for Windows, macOS or Linux from the [Releases page](https://github.com/Will-Is-Awesome/Minecraft-2-Launcher/releases/latest). The builds aren't code-signed yet, so Windows and macOS warn the first time you open them; the release notes say how to get past that.
+
+## Releasing
+
+Bump `version` in `package.json` in a pull request and merge it. The **Release** workflow (`.github/workflows/release.yml`) checks whether that version has a release yet. If not, it builds on GitHub's Windows, macOS and Linux machines and creates the release `v<version>` on the merged commit with:
+
+- Windows: installer (`Block-Haven-Launcher-Setup-<version>.exe`) and portable zip
+- macOS: `.dmg` for Apple Silicon and for Intel
+- Linux: AppImage and `.deb`
+
+Merges that don't change the version stop after the check. Pushing a matching tag (`v0.5.0`) releases the same way; running the workflow by hand only builds the files as artifacts. A version with a prerelease part (`0.5.0-beta.1`) is released as a prerelease.
+
 ## Run it
 
 ```bash
@@ -20,7 +34,7 @@ npm install
 npm run dev     # builds a local repository of sample versions and starts the launcher in dev mode
 npm start       # starts the launcher normally
 npm test        # backend tests
-npm run dist    # installers via electron-builder (Windows NSIS, macOS DMG, Linux AppImage/deb)
+npm run dist    # installers via electron-builder for this computer's platform (Windows NSIS, macOS DMG, Linux AppImage/deb)
 ```
 
 Dev mode keeps its data in `.dev-home/` and points at `dev-repo/`. That repo holds four stand-in "versions" (a small Node script that follows the launch contract) and three sample mods in `dev-repo/sample-mods/`, a sample modpack in `dev-repo/sample-modpacks/`, and a catalog of both (`dev-repo/content-index.json`) that the Browse page uses in dev mode, so the whole launcher can be tried without a real game build.
@@ -85,4 +99,4 @@ logs/                     one log per game session
 - Accounts and online sign-in. The player name is a plain setting for now.
 - Launcher self-update.
 - Signed catalogs. Downloads are checked against the catalog's sha256, and catalogs must come over https, but they aren't signed yet.
-- Code signing for installers.
+- Code signing for the Windows and macOS builds.
