@@ -8,7 +8,7 @@ const { Launcher } = require('../src/core/launcher');
 const { build } = require('../tools/build-dev-repo');
 const { tmpDir, writeMod } = require('./helpers');
 
-const manifestPath = build();
+const manifestPath = build(tmpDir('bh-repo-'));
 
 function newLauncher() {
   const l = new Launcher({ home: tmpDir(), launcherVersion: '0.1.0' });

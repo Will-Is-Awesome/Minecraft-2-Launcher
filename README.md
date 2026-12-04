@@ -6,6 +6,7 @@ The desktop launcher for **Minecraft 2 "Block Haven"**. Like other modern game l
 - **Install several game versions** side by side: releases, snapshots, betas and alphas. Downloads are checked with SHA-256, and the cached version list is used offline.
 - **Manage installations** (profiles): name, icon, game version (a fixed version, "latest release" or "latest snapshot"), game folder, window size and fullscreen, memory, extra game arguments, environment variables, and mods on or off. Each installation keeps its own worlds, settings and mods.
 - **Manage mods** per installation: add `.bhmod` files, enable and disable, remove, and see the load order. The launcher checks game and mod-API compatibility, dependencies, incompatibilities and duplicates before launch. **Safe mode** starts without mods.
+- **Install modpacks**: import a pack zip as a new installation on a compatible game version. You can later update it in place (mods you added and mods you turned off are left as they are) or remove it. You can also export an installation's mods as a pack.
 - See the game's output in a **console**, with logs saved to disk, and stop a running game.
 - Change **settings**: player name, version source, which version types are shown, and what the launcher does after the game starts.
 
@@ -21,7 +22,7 @@ npm test        # backend tests
 npm run dist    # installers via electron-builder (Windows NSIS, macOS DMG, Linux AppImage/deb)
 ```
 
-Dev mode keeps its data in `.dev-home/` and points at `dev-repo/`. That repo holds four stand-in "versions" (a small Node script that follows the launch contract) and three sample mods in `dev-repo/sample-mods/`, so the whole launcher can be tried without a real game build.
+Dev mode keeps its data in `.dev-home/` and points at `dev-repo/`. That repo holds four stand-in "versions" (a small Node script that follows the launch contract) and three sample mods in `dev-repo/sample-mods/` and a sample modpack in `dev-repo/sample-modpacks/`, so the whole launcher can be tried without a real game build.
 
 ### With the real game
 
@@ -54,6 +55,7 @@ logs/                     one log per game session
 
 - [docs/version-format.md](docs/version-format.md): the version manifest and version files (how to publish game versions)
 - [docs/launch-contract.md](docs/launch-contract.md): the arguments and environment the game is started with
+- [docs/modpack-format.md](docs/modpack-format.md): modpack files, and how importing, updating and exporting work
 - Mods: see the `Minecraft-2-Modding-Support` repo
 
 ## Code layout
@@ -65,6 +67,7 @@ logs/                     one log per game session
 | `src/core/installer.js` | Download, verify, unpack and remove versions |
 | `src/core/profiles.js`, `settings.js` | Installations and settings (JSON files) |
 | `src/core/mods.js` | Mod discovery, validation, dependency resolution, `mods.json` |
+| `src/core/modpacks.js` | Reading, installing, updating, removing and exporting modpacks |
 | `src/core/launch.js` | Command-line building and process start |
 | `src/core/download.js`, `zip.js`, `store.js`, `paths.js` | Helpers |
 | `src/main/` | Electron main process and preload (IPC bridge) |
@@ -76,5 +79,5 @@ logs/                     one log per game session
 
 - Accounts and online sign-in. The player name is a plain setting for now.
 - Launcher self-update and a hosted default version source. The version source must be set in Settings until releases are hosted.
-- A mod browser and downloads from a mod index (see the modding roadmap).
+- A mod and modpack browser, with downloads from an index (see the modding roadmap). For now, packs are imported from a file.
 - Code signing for installers.

@@ -263,7 +263,9 @@ function renderInstallations() {
   list.replaceChildren(...profiles.map((p) => el('div', { class: 'row-item' },
     blockEl(p.icon),
     el('div', { class: 'row-main' },
-      el('div', { class: 'row-title' }, p.name, p.modsEnabled ? null : el('span', { class: 'tag' }, 'mods off')),
+      el('div', { class: 'row-title' }, p.name,
+        p.modpack ? el('span', { class: 'tag pack', title: 'Made from a modpack' }, `${p.modpack.name} ${p.modpack.version}`) : null,
+        p.modsEnabled ? null : el('span', { class: 'tag' }, 'mods off')),
       el('div', { class: 'row-sub' }, `${versionLabel(p.version)} · last played ${timeAgo(p.lastPlayed)}${p.gameDir ? ` · ${p.gameDir}` : ''}`)),
     el('div', { class: 'row-actions' },
       el('button', { class: 'btn primary small', onclick: () => { showPage('play'); launchProfile(p.id); } }, 'Play'),
@@ -275,6 +277,7 @@ function renderInstallations() {
 }
 $('#inst-search').addEventListener('input', renderInstallations);
 $('#inst-new').addEventListener('click', () => editProfile(null));
+$('#inst-import').addEventListener('click', () => importModpack());
 
 async function refreshProfiles() {
   await loadProfiles();
@@ -402,6 +405,28 @@ async function renderMods() {
     el('span', { class: 'grow' }),
     el('span', { class: 'muted small' }, info.modsDir));
 
+  const packBox = $('#mods-pack');
+  const pack = info.modpack;
+  packBox.classList.toggle('hidden', !pack);
+  if (pack) {
+    packBox.replaceChildren(
+      el('span', {}, 'Modpack: ', el('span', { class: 'pack-name' }, `${pack.name} ${pack.version}`)),
+      el('span', { class: 'muted small' }, `${pack.mods.length} mods · installed ${timeAgo(pack.installedAt)}`),
+      el('span', { class: 'grow' }),
+      el('button', { class: 'btn small', onclick: () => importModpack({ profileId: profile.id }) }, 'Update pack…'),
+      el('button', { class: 'btn small danger', onclick: async () => {
+        const pick = await choice(`Remove ${pack.name}?`, [
+          `This deletes the ${pack.mods.length} mods that came with the pack. Mods you added yourself, and your worlds, are kept.`,
+        ], [{ label: 'Cancel', value: 'cancel' }, { label: 'Remove pack', value: 'remove', kind: 'danger' }]);
+        if (pick !== 'remove') return;
+        const removed = await safe(() => bh.removeModpack(profile.id));
+        if (removed) toast(`Removed ${pack.name} (${removed.length} mods)`);
+        await loadProfiles();
+        renderMods();
+      } }, 'Remove pack'));
+  }
+  const fromPack = new Set(pack ? pack.mods.map((m) => m.id) : []);
+
   const issuesBox = $('#mods-issues');
   if (info.issues.length) {
     const errors = info.issues.filter((i) => i.severity === 'error');
@@ -434,6 +459,7 @@ async function renderMods() {
         el('div', { class: 'row-title' }, name,
           man.version ? el('span', { class: 'muted small' }, man.version) : null,
           m.kind === 'folder' ? el('span', { class: 'tag' }, 'dev folder') : null,
+          fromPack.has(man.id) ? el('span', { class: 'tag pack', title: `Installed by ${pack.name}` }, 'pack') : null,
           hasError ? el('span', { class: 'tag error' }, 'problem') : issues.length ? el('span', { class: 'tag warn' }, 'warning') : null),
         el('div', { class: 'row-sub' },
           [man.description, man.authors && man.authors.length ? `by ${man.authors.join(', ')}` : null,
@@ -463,6 +489,77 @@ $('#mods-add').addEventListener('click', async () => {
   if (r.failed.length) toast(`Could not add:\n${r.failed.join('\n')}`, 'error');
   renderMods();
 });
+
+$('#mods-export').addEventListener('click', () => exportModpack(state.modsProfile));
+
+// ---------- modpacks ----------
+// Import a pack: as a new installation, or (opts.profileId) as an update to one.
+async function importModpack(opts = {}) {
+  const info = await safe(() => bh.chooseModpack());
+  if (!info) return;
+  const target = opts.profileId ? state.profiles.find((p) => p.id === opts.profileId) : null;
+  const ok = !info.errors.length;
+  const body = el('div', { class: 'pack-details' },
+    info.description ? el('p', { class: 'muted' }, info.description) : null,
+    el('p', { class: 'muted small' }, [
+      info.authors.length ? `By ${info.authors.join(', ')}` : null,
+      info.gameVersions ? `Needs game ${info.gameVersions}` : null,
+      info.modApi ? `mod API ${info.modApi}` : null,
+      info.file,
+    ].filter(Boolean).join(' · ')),
+    info.mods.length ? el('ul', { class: 'pack-mods' }, info.mods.map((m) => el('li', {}, el('b', {}, m.name), ` ${m.version}`))) : null,
+    info.errors.length ? el('div', { class: 'pack-errors' }, el('b', {}, 'This pack cannot be installed:'), el('ul', {}, info.errors.map((e) => el('li', {}, e)))) : null,
+    info.warnings.length ? el('div', { class: 'pack-warnings' }, el('ul', {}, info.warnings.map((w) => el('li', {}, w)))) : null);
+  const buttons = [{ label: 'Cancel', value: 'cancel' }];
+  if (ok && target) {
+    if (target.modpack && target.modpack.id !== info.id) {
+      body.append(el('p', { class: 'pack-errors' }, `"${target.name}" has a different modpack (${target.modpack.name}). Remove it first, or import this pack as a new installation.`));
+    } else {
+      body.append(el('p', { class: 'muted' }, target.modpack
+        ? `Updates "${target.name}" from ${target.modpack.version} to ${info.version}. Mods you added yourself stay, and pack mods you turned off stay off.`
+        : `Adds the pack's mods to "${target.name}".`));
+      buttons.push({ label: target.modpack ? 'Update' : 'Install here', value: `into:${target.id}`, kind: 'primary' });
+    }
+  } else if (ok) {
+    for (const where of info.installedIn) buttons.push({ label: `Update "${where.name}" (${where.version})`, value: `into:${where.profileId}` });
+    if (info.compatibleVersion) {
+      body.append(el('p', { class: 'muted' }, `Creates a new installation on game ${info.compatibleVersion.versionId} (mod API ${info.compatibleVersion.modApi}).`));
+      buttons.push({ label: 'Install as new installation', value: 'new', kind: 'primary' });
+    } else {
+      body.append(el('p', { class: 'pack-errors' }, 'None of the game versions from your version source can run this pack. Check the version source in Settings.'));
+    }
+  }
+  const pick = await choice(`${info.name || 'Modpack'} ${info.version || ''}`, [body], buttons);
+  if (!pick || pick === 'cancel') return;
+  const profileId = pick.startsWith('into:') ? pick.slice(5) : null;
+  toast(`Installing ${info.name}…`);
+  const r = await safe(() => bh.installModpack(info.token, { profileId }));
+  if (!r) return;
+  const { added, updated, removed } = r.result;
+  const parts = [added.length && `${added.length} added`, updated.length && `${updated.length} updated`, removed.length && `${removed.length} removed`].filter(Boolean);
+  toast(`${info.name} ${info.version} is ready in "${r.profile.name}"${parts.length ? ` (${parts.join(', ')})` : ''}`);
+  await refreshProfiles();
+  state.modsProfile = r.profile.id;
+  if (!profileId) { state.selected = r.profile.id; await safe(() => bh.selectProfile(r.profile.id), { quiet: true }); renderPlay(); }
+  showPage('mods');
+}
+
+async function exportModpack(profileId) {
+  const profile = state.profiles.find((p) => p.id === profileId);
+  if (!profile) return;
+  const form = el('div', { class: 'pack-form' },
+    el('label', {}, 'Pack name', el('input', { id: 'export-name', value: profile.modpack ? profile.modpack.name : profile.name, maxlength: '48' })),
+    el('label', {}, 'Version', el('input', { id: 'export-version', value: '1.0.0', maxlength: '32' })),
+    el('label', { style: 'grid-column: span 2' }, 'Description', el('input', { id: 'export-desc', placeholder: 'Optional' })));
+  const pick = await choice('Export as modpack', [
+    'Saves every enabled mod in this installation, with its version, into one modpack file that others can import.',
+    form,
+  ], [{ label: 'Cancel', value: 'cancel' }, { label: 'Export…', value: 'export', kind: 'primary' }]);
+  if (pick !== 'export') return;
+  const meta = { name: $('#export-name').value.trim() || profile.name, version: $('#export-version').value.trim() || '1.0.0', description: $('#export-desc').value.trim() };
+  const r = await safe(() => bh.exportModpack(profile.id, meta));
+  if (r) toast(`Exported ${r.mods} mods to ${r.file}`);
+}
 
 // ---------- versions ----------
 function renderVersions() {

@@ -109,6 +109,43 @@ handle('addModFiles', async (profileId) => {
   return { added, failed };
 });
 
+// Modpacks. The renderer never handles file paths: the main process opens the
+// file picker and hands back a token for the chosen file.
+const chosenPacks = new Map(); // token -> file path
+handle('chooseModpack', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Choose a modpack',
+    properties: ['openFile'],
+    filters: [{ name: 'Block Haven modpacks', extensions: ['zip', 'bhpack'] }],
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const token = require('crypto').randomBytes(12).toString('hex');
+  chosenPacks.set(token, r.filePaths[0]);
+  const info = await launcher.inspectModpack(r.filePaths[0]);
+  return { token, file: path.basename(r.filePaths[0]), ...info };
+});
+handle('installModpack', async (token, opts = {}) => {
+  const file = chosenPacks.get(token);
+  if (!file) throw new Error('Choose the modpack file again');
+  const r = await launcher.installModpack(file, { profileId: opts.profileId || null });
+  chosenPacks.delete(token);
+  return { profile: r.profile, result: r.result };
+});
+handle('removeModpack', (profileId) => launcher.removeModpack(profileId));
+handle('exportModpack', async (profileId, meta = {}) => {
+  const profile = launcher.profiles.get(profileId);
+  const safeName = String(meta.name || profile.name).replace(/[^A-Za-z0-9 _.-]+/g, '').trim() || 'modpack';
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Export modpack',
+    defaultPath: `${safeName}-${meta.version || '1.0.0'}.zip`,
+    filters: [{ name: 'Block Haven modpack', extensions: ['zip'] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  const out = await launcher.exportModpack(profileId, r.filePath, meta);
+  shell.showItemInFolder(out.file);
+  return { file: path.basename(out.file), mods: out.mods.length };
+});
+
 handle('launch', async (profileId, opts) => {
   const result = await launcher.launch(profileId, opts);
   const { afterLaunch } = launcher.settings.get();

@@ -13,7 +13,7 @@ const AdmZip = require('adm-zip');
 const { packVersion } = require('./pack-version');
 
 const root = path.join(__dirname, '..');
-const repo = path.join(root, 'dev-repo');
+const DEFAULT_REPO = path.join(root, 'dev-repo');
 const gameSrc = path.join(root, 'dev', 'sample-game', 'game.js');
 
 const SAMPLE_VERSIONS = [
@@ -23,7 +23,8 @@ const SAMPLE_VERSIONS = [
   { id: '0.3.0-snap.1', type: 'snapshot', modApi: '1.1.0', date: '2026-11-20', changelog: 'Snapshot: early sky islands.' },
 ];
 
-function build() {
+// `repo` defaults to ./dev-repo; tests pass their own folder so they can run in parallel.
+function build(repo = DEFAULT_REPO) {
   fs.rmSync(repo, { recursive: true, force: true });
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bh-dev-'));
   for (const v of SAMPLE_VERSIONS) {
@@ -57,8 +58,24 @@ function build() {
     zip.addFile('content.json', Buffer.from(JSON.stringify(content, null, 2)));
     zip.writeZip(path.join(modsOut, `${m.id}-${m.version}.bhmod`));
   }
-  console.log(`Dev version repository written to ${repo}`);
-  console.log(`Version source: ${path.join(repo, 'version_manifest.json')}`);
+  // A sample modpack (More Ores + Ore Tools) to try "Import modpack" with.
+  const packsOut = path.join(repo, 'sample-modpacks');
+  fs.mkdirSync(packsOut, { recursive: true });
+  const pack = new AdmZip();
+  pack.addFile('modpack.json', Buffer.from(JSON.stringify({
+    schemaVersion: 1, id: 'ruby_starter', name: 'Ruby Starter', version: '1.0.0',
+    description: 'Ruby ore and ruby tools, ready to play.', authors: ['Block Haven Team'],
+    gameVersions: '>=0.1.0', modApi: '^1.0.0',
+    mods: [{ id: 'more_ores', version: '^1.2.0' }, { id: 'ore_tools', version: '^0.4.0' }],
+    profile: { name: 'Ruby Starter', version: 'latest-release', icon: 'diamond' },
+  }, null, 2)));
+  for (const f of ['more_ores-1.2.0.bhmod', 'ore_tools-0.4.1.bhmod']) pack.addLocalFile(path.join(modsOut, f), 'mods');
+  pack.writeZip(path.join(packsOut, 'ruby_starter-1.0.0.zip'));
+
+  if (repo === DEFAULT_REPO) {
+    console.log(`Dev version repository written to ${repo}`);
+    console.log(`Version source: ${path.join(repo, 'version_manifest.json')}`);
+  }
   return path.join(repo, 'version_manifest.json');
 }
 

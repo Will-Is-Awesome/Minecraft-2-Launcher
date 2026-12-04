@@ -74,6 +74,7 @@
           <h2>Installations</h2>
           <div class="grow"></div>
           <input type="search" id="inst-search" placeholder="Search installations">
+          <button class="btn" id="inst-import">Import modpack</button>
           <button class="btn primary" id="inst-new">+ New installation</button>
         </header>
         <div class="list" id="inst-list"></div>
@@ -87,9 +88,11 @@
           <div class="grow"></div>
           <button class="btn" id="mods-refresh">Refresh</button>
           <button class="btn" id="mods-open">Open mods folder</button>
+          <button class="btn" id="mods-export">Export as modpack</button>
           <button class="btn primary" id="mods-add">+ Add mods</button>
         </header>
         <div class="mods-status" id="mods-status"></div>
+        <div class="pack-banner hidden" id="mods-pack"></div>
         <div class="issues hidden" id="mods-issues"></div>
         <div class="list" id="mods-list"></div>
       </section>
