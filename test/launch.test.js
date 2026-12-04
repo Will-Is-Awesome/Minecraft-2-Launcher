@@ -60,7 +60,8 @@ test('zip entries cannot escape the destination', () => {
 test('resolveRef handles URLs and paths', () => {
   assert.strictEqual(resolveRef('https://h.example/a/version_manifest.json', 'versions/1.json'), 'https://h.example/a/versions/1.json');
   assert.strictEqual(resolveRef('https://h.example/a/versions/1.json', '../packages/p.zip'), 'https://h.example/a/packages/p.zip');
-  assert.strictEqual(resolveRef('/repo/versions/1.json', '../packages/p.zip'), path.join('/repo/packages/p.zip'));
+  // Local paths come back absolute (on Windows that adds the drive letter, e.g. D:\repo\...).
+  assert.strictEqual(resolveRef('/repo/versions/1.json', '../packages/p.zip'), path.resolve('/repo/packages/p.zip'));
 });
 
 test('extractZip restores safe symlinks and rejects escaping ones', { skip: process.platform === 'win32' }, () => {

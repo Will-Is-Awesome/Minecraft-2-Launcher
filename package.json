@@ -20,17 +20,34 @@
     "semver": "^7.6.3"
   },
   "devDependencies": {
-    "electron": "^33.2.0",
+    "electron": "^45.6.1",
     "electron-builder": "^25.1.8"
   },
   "build": {
     "appId": "com.blockhaven.launcher",
     "productName": "Block Haven Launcher",
-    "files": ["src/**/*", "package.json"],
-    "win": { "target": "nsis" },
-    "mac": { "target": "dmg", "category": "public.app-category.games" },
-    "linux": { "target": ["AppImage", "deb"], "category": "Game", "maintainer": "Block Haven" },
-    "nsis": { "artifactName": "Block-Haven-Launcher-Setup-${version}.${ext}" },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.games"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Game",
+      "maintainer": "Block Haven"
+    },
+    "nsis": {
+      "artifactName": "Block-Haven-Launcher-Setup-${version}.${ext}"
+    },
     "artifactName": "Block-Haven-Launcher-${version}-${os}-${arch}.${ext}"
   }
 }

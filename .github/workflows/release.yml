@@ -54,7 +54,8 @@ jobs:
     needs: check
     if: needs.check.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
-      fail-fast: true
+      # Let every platform finish, so one failure does not hide the others.
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
