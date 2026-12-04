@@ -192,6 +192,117 @@ class Launcher extends EventEmitter {
     });
   }
 
+  // ---------- game updates ----------
+
+  /**
+   * Is there a new game version the player should be asked about? Returns null, or
+   * { versionId, type, releaseTime, changelog, replace } where `replace` is what
+   * "install and replace" would do (see replacePlan).
+   *
+   * Only asks when the newest version (the latest release, or the latest snapshot
+   * when snapshots are shown and it is newer) isn't installed, is newer than every
+   * installed version, and wasn't skipped. Nothing is asked before any version is
+   * installed: the first Play installs the latest anyway.
+   * options.force: check even when update checks are off or the version was skipped.
+   */
+  async checkGameUpdate({ force = false } = {}) {
+    const settings = this.settings.get();
+    if (settings.gameUpdates === 'off' && !force) return null;
+    const { manifest, offline } = await this.versions.refresh();
+    if (offline || !manifest) return null;
+    const entry = (id) => id && manifest.versions.find((v) => v.id === id);
+    let candidate = entry(manifest.latest && manifest.latest.release);
+    const snap = settings.showSnapshots && entry(manifest.latest && manifest.latest.snapshot);
+    if (snap && (!candidate || compareVersions(snap, candidate) > 0)) candidate = snap;
+    if (!candidate) return null;
+    const installed = this.versions.installedIds().map((id) => this.versions.installedVersionJson(id) || { id });
+    if (!installed.length) return null;
+    if (installed.some((v) => v.id === candidate.id || compareVersions(v, candidate) >= 0)) return null;
+    if (!force && settings.skippedGameVersion === candidate.id) return null;
+    let vj = null;
+    try { vj = await this.versions.versionJson(candidate.id, manifest); } catch { vj = null; }
+    return {
+      versionId: candidate.id,
+      type: candidate.type,
+      releaseTime: candidate.releaseTime || null,
+      changelog: (vj && vj.changelog) || '',
+      replace: await this.replacePlan(candidate.id, vj),
+    };
+  }
+
+  /** Don't ask about this game version again (a newer one is asked about as usual). */
+  skipGameVersion(id) {
+    this.settings.update({ skippedGameVersion: String(id) });
+  }
+
+  /**
+   * What replacing older versions with `newId` would do:
+   *   remove: [id]                          older installed versions to uninstall
+   *   move:   [{ profileId, name, from }]   installations set to an older version, moved to newId
+   *   keep:   [{ id, profiles: [name], reason }]  older versions kept, because the installations
+   *           named have mods that don't load on newId ('mods'; they stay on it), or because
+   *           it is running ('running')
+   * Installations that follow "latest release/snapshot" switch by themselves.
+   */
+  async replacePlan(newId, newVj = null) {
+    if (!newVj) { try { newVj = await this.versions.versionJson(newId); } catch { newVj = null; } }
+    const newEntry = { id: newId, releaseTime: newVj && newVj.releaseTime };
+    const older = this.versions.installedIds()
+      .filter((id) => id !== newId)
+      .filter((id) => compareVersions(this.versions.installedVersionJson(id) || { id }, newEntry) < 0);
+    const running = new Set([...this.running.values()].map((r) => r.versionId));
+    const plan = { remove: [], move: [], keep: [] };
+    for (const id of older) {
+      const pinned = this.profiles.list().filter((p) => p.version === id);
+      // Every installation moves, unless its mods don't load on the new version.
+      const blocked = pinned.filter((p) => !this.modsWorkOn(p, newId, newVj));
+      for (const p of pinned) if (!blocked.includes(p)) plan.move.push({ profileId: p.id, name: p.name, from: id });
+      if (blocked.length) plan.keep.push({ id, profiles: blocked.map((p) => p.name), reason: 'mods' });
+      else if (running.has(id)) plan.keep.push({ id, profiles: [], reason: 'running' });
+      else plan.remove.push(id);
+    }
+    return plan;
+  }
+
+  /** Would this installation's enabled mods load on game version `versionId`? */
+  modsWorkOn(profile, versionId, vj) {
+    if (!profile.modsEnabled) return true;
+    const mods = this.mods.list(this.profiles.gameDirFor(profile)).filter((m) => m.enabled);
+    if (!mods.length) return true;
+    if (!vj || !vj.modApi) return false; // the new version can't load mods at all
+    const { issues } = this.mods.resolve(mods, { gameVersion: versionId, modApi: vj.modApi });
+    return !issues.some((i) => i.severity === 'error');
+  }
+
+  /**
+   * Install a new game version. mode 'keep' leaves older versions installed; 'replace'
+   * also carries out replacePlan: moves installations set to an older version over to
+   * the new one and uninstalls the older versions. Returns { versionId, removed, moved, kept }.
+   */
+  async applyGameUpdate(id, mode = 'keep') {
+    if (mode !== 'keep' && mode !== 'replace') throw new Error(`Unknown update mode: ${mode}`);
+    const vj = await this.installVersion(id);
+    const result = { versionId: id, removed: [], moved: [], kept: [] };
+    if (mode === 'replace') {
+      const plan = await this.replacePlan(id, vj);
+      for (const m of plan.move) {
+        this.profiles.update(m.profileId, { version: id });
+        result.moved.push(m);
+      }
+      for (const old of plan.remove) {
+        try {
+          this.uninstallVersion(old);
+          result.removed.push(old);
+        } catch (err) {
+          result.kept.push({ id: old, profiles: [], reason: err.message });
+        }
+      }
+      result.kept.push(...plan.keep);
+    }
+    if (this.settings.get().skippedGameVersion === id) this.settings.update({ skippedGameVersion: '' });
+    return result;
+  }
+
   // ---------- catalog (Browse) ----------
 
   /** Game version and mod API an installation runs: { versionId, modApi }. */

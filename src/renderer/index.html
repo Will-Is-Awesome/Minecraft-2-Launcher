@@ -30,6 +30,14 @@
     </nav>
 
     <main class="content">
+      <div class="update-bar hidden" id="launcher-update" role="status">
+        <span class="update-text" id="launcher-update-text"></span>
+        <div class="progress hidden" id="launcher-update-progress"><div class="progress-fill"></div></div>
+        <div class="grow"></div>
+        <button class="btn small" id="launcher-update-notes">What's new</button>
+        <button class="btn small primary" id="launcher-update-action"></button>
+        <button class="btn small" id="launcher-update-later">Later</button>
+      </div>
       <!-- PLAY -->
       <section class="page active" id="page-play">
         <div class="hero">
@@ -184,6 +192,23 @@
               </select>
             </label>
             <label class="check"><input type="checkbox" name="openConsoleOnLaunch"> Switch to the console when the game starts</label>
+          </fieldset>
+          <fieldset>
+            <legend>Updates</legend>
+            <label>When a new game version comes out
+              <select name="gameUpdates">
+                <option value="ask">Ask me what to do</option>
+                <option value="keep">Install it and keep older versions</option>
+                <option value="replace">Install it and replace older versions</option>
+                <option value="off">Don't check for game updates</option>
+              </select>
+            </label>
+            <p class="hint">Replacing moves installations that use an older version to the new one and uninstalls the older versions. Worlds, settings and mods are kept. An installation whose mods don't work on the new version keeps its version.</p>
+            <label class="check"><input type="checkbox" name="checkLauncherUpdates"> Check for new launcher versions at startup</label>
+            <div class="row">
+              <button type="button" class="btn" id="settings-check-updates">Check for updates now</button>
+              <span class="muted small" id="settings-update-status"></span>
+            </div>
           </fieldset>
           <fieldset>
             <legend>About</legend>

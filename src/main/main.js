@@ -14,6 +14,7 @@ const { Launcher } = require('../core/launcher');
 const pkg = require('../../package.json');
 
 const launcher = new Launcher({ launcherVersion: pkg.version });
+const { SelfUpdate } = require('./self-update');
 
 // Dev mode installs from the local dev repo unless the version source was changed.
 if (DEV && launcher.settings.get().manifestUrl === require('../core/settings').DEFAULT_SETTINGS.manifestUrl) {
@@ -67,6 +68,19 @@ function createWindow() {
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+// The launcher's own updates come from the GitHub repository it is published to.
+const publish = pkg.build && pkg.build.publish;
+const selfUpdate = new SelfUpdate({
+  repo: publish ? `${publish.owner}/${publish.repo}` : 'Will-Is-Awesome/Minecraft-2-Launcher',
+  currentVersion: pkg.version,
+  send: (state) => send('bh:launcherUpdate', state),
+  log: (text) => send('bh:log', { runId: 0, stream: 'launcher', text: `${text}\n` }),
+});
+const UPDATE_CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+function checkLauncherUpdateInBackground() {
+  if (selfUpdate.mode !== 'none' && launcher.settings.get().checkLauncherUpdates) selfUpdate.check();
 }
 
 launcher.on('progress', (p) => send('bh:progress', p));
@@ -184,6 +198,20 @@ handle('launch', async (profileId, opts) => {
   return { runId: result.runId, versionId: result.versionId, logFile: result.logFile };
 });
 handle('stopGame', (runId) => launcher.stop(runId));
+
+// Game updates (the renderer asks the player what to do).
+handle('checkGameUpdate', (opts) => launcher.checkGameUpdate(opts || {}));
+handle('skipGameVersion', (id) => launcher.skipGameVersion(id));
+handle('applyGameUpdate', (id, mode) => launcher.applyGameUpdate(id, mode));
+
+// The launcher's own updates.
+handle('launcherUpdateState', () => selfUpdate.state);
+handle('checkLauncherUpdate', () => selfUpdate.check());
+handle('downloadLauncherUpdate', () => selfUpdate.download());
+handle('installLauncherUpdate', () => {
+  if (launcher.runningGames().length) throw new Error('Close the game first: restarting the launcher would stop it.');
+  selfUpdate.install();
+});
 handle('runningGames', () => launcher.runningGames());
 
 handle('openPath', async (which, profileId) => {
@@ -209,6 +237,9 @@ handle('pickManifestFile', async () => {
 
 app.whenReady().then(() => {
   createWindow();
+  // Check once the window is up, then every few hours while the launcher stays open.
+  win.webContents.once('did-finish-load', () => setTimeout(checkLauncherUpdateInBackground, 3000));
+  setInterval(checkLauncherUpdateInBackground, UPDATE_CHECK_INTERVAL).unref();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
