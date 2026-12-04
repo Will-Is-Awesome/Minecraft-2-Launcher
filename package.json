@@ -1,7 +1,7 @@
 {
   "name": "blockhaven-launcher",
   "productName": "Block Haven Launcher",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Launcher for Minecraft 2 \"Block Haven\": manage game versions, installations (profiles) and mods.",
   "main": "src/main/main.js",
   "private": true,

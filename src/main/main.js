@@ -32,6 +32,13 @@ if (DEV) {
 
 let win = null;
 
+// The launcher's own icon for its window and taskbar button (the installed program's
+// file icon comes from build/icon.* via electron-builder). Windows wants an .ico.
+const ICON = path.join(__dirname, '..', 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+// On Windows the taskbar groups windows by this id; it matches build.appId, which the
+// installer also gives the Start-menu shortcut.
+if (process.platform === 'win32') app.setAppUserModelId('com.blockhaven.launcher');
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1180,
@@ -40,6 +47,7 @@ function createWindow() {
     minHeight: 600,
     backgroundColor: '#14161c',
     title: 'Block Haven Launcher',
+    icon: ICON,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
