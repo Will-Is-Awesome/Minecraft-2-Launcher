@@ -183,9 +183,11 @@ function renderPlayButton() {
     const pct = inst.total ? Math.round((inst.received / inst.total) * 100) : null;
     prog.classList.toggle('indeterminate', pct === null);
     prog.querySelector('.progress-fill').style.width = pct === null ? '' : `${pct}%`;
+    // The shared game runtime is fetched once, before the first version that needs it.
+    const what = inst.part === 'runtime' ? `the game runtime for ${vid}` : vid;
     status.textContent = inst.phase === 'downloading'
-      ? `Downloading ${vid}… ${pct !== null ? `${pct}% (${fmtBytes(inst.received)} / ${fmtBytes(inst.total)})` : fmtBytes(inst.received)}`
-      : `${inst.phase[0].toUpperCase()}${inst.phase.slice(1)} ${vid}…`;
+      ? `Downloading ${what}… ${pct !== null ? `${pct}% (${fmtBytes(inst.received)} / ${fmtBytes(inst.total)})` : fmtBytes(inst.received)}`
+      : `${inst.phase[0].toUpperCase()}${inst.phase.slice(1)} ${what}…`;
     btn.textContent = 'INSTALLING';
   } else {
     prog.classList.add('hidden');

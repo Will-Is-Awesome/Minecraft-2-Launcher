@@ -2,6 +2,8 @@
 
 How the launcher starts a game version. The game's desktop shell (`Minecraft-2/desktop/launch-args.js`) implements the game's side.
 
+For a version installed on a shared runtime (see [version-format.md](version-format.md#shared-runtime-launcher-050-and-newer)), `<executable>` is the runtime's program and the path to the game's files comes first: `<runtime executable> <version folder>/app.asar --game-version …`. Games should ignore arguments that aren't flags.
+
 ## Default arguments
 
 When a version file has no `launch.arguments`, the game is started with:

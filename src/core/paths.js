@@ -5,6 +5,7 @@
 //   <home>/profiles.json            installations (profiles)
 //   <home>/cache/                   cached manifests and downloads
 //   <home>/versions/<id>/           installed game versions
+//   <home>/runtimes/<id>/           runtimes shared by game versions (e.g. electron-45.6.1-win32-x64)
 //   <home>/instances/<profileId>/   default game directory per installation
 //   <home>/logs/                    game logs
 const os = require('os');
@@ -36,6 +37,8 @@ function createPaths(home = defaultHome()) {
     instances: path.join(home, 'instances'),
     logs: path.join(home, 'logs'),
     versionDir: (id) => path.join(home, 'versions', safeSegment(id)),
+    runtimes: path.join(home, 'runtimes'),
+    runtimeDir: (id) => path.join(home, 'runtimes', safeSegment(id)),
     instanceDir: (profileId) => path.join(home, 'instances', safeSegment(profileId)),
   };
 }
