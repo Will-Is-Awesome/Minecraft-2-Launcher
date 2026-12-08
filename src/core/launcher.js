@@ -18,6 +18,7 @@ const { Mods } = require('./mods');
 const { Modpacks, readPack, packSummary } = require('./modpacks');
 const { Catalog, bestVersion } = require('./catalog');
 const { buildLaunchPlan, startGame } = require('./launch');
+const modMatch = require('./mod-match');
 
 class Launcher extends EventEmitter {
   constructor({ home, launcherVersion = '0.0.0' } = {}) {
@@ -192,12 +193,115 @@ class Launcher extends EventEmitter {
     });
   }
 
+  /** Add a .bhmod file the player chose; it counts as installed from a file. Returns { file, manifest }. */
+  installModFile(profileId, sourceFile) {
+    const gameDir = this.gameDir(profileId);
+    const r = this.mods.install(gameDir, sourceFile);
+    modMatch.recordOrigin(gameDir, r.manifest.id, 'file');
+    return r;
+  }
+
+  /** Delete a mod from an installation and forget where it came from. */
+  removeMod(profileId, fileName, enabled) {
+    const gameDir = this.gameDir(profileId);
+    const name = path.basename(fileName);
+    const mod = this.mods.list(gameDir).find((m) => m.file === name && m.enabled === Boolean(enabled));
+    this.mods.remove(gameDir, name, enabled);
+    const id = mod && mod.manifest && mod.manifest.id;
+    if (id && !this.mods.list(gameDir).some((m) => m.manifest && m.manifest.id === id)) modMatch.forgetMod(gameDir, id);
+  }
+
+  // ---------- matching mods to the game version ----------
+
+  /**
+   * What matching an installation's catalog mods and pack to a game version would do
+   * (default: the version it runs). Downloads the files it needs; changes nothing else.
+   * Returns { profileId, versionId, modApi, offline, empty,
+   *   changes: [{ id, name, kind: 'mod'|'pack', from, to }], disable: [{ id, name, kind, reason }],
+   *   enable: [{ id, name }], untouched: [{ id, name, reason: 'file', kind?: 'pack', text?: line to show }], majorChange }.
+   * options.refresh false: use the catalog as last fetched (see Catalog.get). options.download
+   * false: only work out the plan (applyModMatch downloads before changing anything).
+   */
+  planModMatch(profileId, { versionId, refresh = true, download = true } = {}) {
+    return modMatch.planModMatch(this, profileId, { versionId, refresh, download });
+  }
+
+  /** Carry out a plan from planModMatch. Returns { changed, disabled, enabled }. */
+  applyModMatch(plan) {
+    return modMatch.applyModMatch(this, plan);
+  }
+
+  /**
+   * Set an installation's game version and match its mods to it (the edit dialog, once
+   * the player agreed to the plan it got from planModMatch(profileId, { versionId })).
+   * `version` may be 'latest-release'/'latest-snapshot': it is kept as the setting and
+   * mods are matched to the version it resolves to. Plans before changing anything, so
+   * a failed download leaves the old version and mods. options.matchMods false only sets
+   * the version. options.plan: the plan the player was shown (from previewModMatch); it is
+   * carried out as it is when it was made for this installation and the version `version`
+   * resolves to, so the player gets what they agreed to; otherwise a plan is made here.
+   * The plan is carried out before the version is saved: if it fails (a download), the call
+   * rejects and the installation keeps its old version and mods.
+   * Returns { profile, match } where match is applyModMatch's result, or null when nothing
+   * was matched (matchMods false, catalog unreachable, version unknown).
+   */
+  async updateProfileVersion(profileId, version, { matchMods = true, plan: shown = null } = {}) {
+    this.profiles.get(profileId);
+    let plan = null;
+    if (matchMods) {
+      if (!this.versions.cachedManifest() && this.versions.manifestUrl()) await this.versions.refresh();
+      const versionId = this.versions.resolveId(version);
+      if (shown && versionId && shown.profileId === profileId && shown.versionId === versionId) plan = shown;
+      else if (versionId) plan = await this.planModMatch(profileId, { versionId });
+    }
+    const match = plan && !plan.offline ? await this.applyModMatch(plan) : null;
+    const profile = this.profiles.update(profileId, { version });
+    return { profile, match };
+  }
+
+  /**
+   * What matching would do, to show the player before asking (the edit dialog, the Mods
+   * page). options.version: a version setting (an id, 'latest-release' or 'latest-snapshot')
+   * to plan for; default the one the installation is set to. Downloads no mod files
+   * (applyModMatch fetches them before changing anything) and does not reach the catalog
+   * when the installation has no mods. A version that cannot be resolved gives an empty
+   * plan with versionId null; a catalog that cannot be reached, an offline plan.
+   */
+  async previewModMatch(profileId, { version } = {}) {
+    const profile = this.profiles.get(profileId);
+    if (!this.versions.cachedManifest() && this.versions.manifestUrl()) await this.versions.refresh();
+    const versionId = this.versions.resolveId(version || profile.version);
+    let vj = null;
+    if (versionId) { try { vj = this.versions.installedVersionJson(versionId) || await this.versions.versionJson(versionId); } catch { vj = null; } }
+    return this.matchPlanFor(profile, versionId, vj, { download: false });
+  }
+
+  /**
+   * planModMatch for game version `versionId` (options as planModMatch), without reaching
+   * the catalog when the installation has no mods (nothing to match: an empty plan). A
+   * catalog file that cannot be had counts as an unreachable catalog: an offline plan
+   * with `error`. Other errors are thrown.
+   */
+  async matchPlanFor(profile, versionId, vj, options = {}) {
+    const modApi = (vj && vj.modApi) || null;
+    const empty = { profileId: profile.id, versionId, modApi, offline: false, empty: true, changes: [], disable: [], enable: [], untouched: [], majorChange: false };
+    if (!versionId || !this.mods.list(this.profiles.gameDirFor(profile)).length) return empty;
+    try {
+      return await this.planModMatch(profile.id, { ...options, versionId });
+    } catch (err) {
+      if (err.code !== 'CATALOG_FILE') throw err;
+      return { ...empty, offline: true, error: err.message };
+    }
+  }
+
   // ---------- game updates ----------
 
   /**
    * Is there a new game version the player should be asked about? Returns null, or
    * { versionId, type, releaseTime, changelog, replace } where `replace` is what
-   * "install and replace" would do (see replacePlan).
+   * "install and replace" would do (see replacePlan). `replace` is null unless the
+   * player will be asked (gameUpdates 'ask', or force): with 'keep' or 'replace' the
+   * update is installed without asking and applyGameUpdate works it out itself.
    *
    * Only releases are offered: snapshots, betas and alphas are never asked about
    * (players install those from Versions). Asks when the latest release isn't
@@ -226,7 +330,7 @@ class Launcher extends EventEmitter {
       type: candidate.type,
       releaseTime: candidate.releaseTime || null,
       changelog: (vj && vj.changelog) || '',
-      replace: await this.replacePlan(candidate.id, vj),
+      replace: settings.gameUpdates === 'ask' || force ? await this.replacePlan(candidate.id, vj) : null,
     };
   }
 
@@ -239,13 +343,16 @@ class Launcher extends EventEmitter {
    * What replacing older releases with `newId` would do. Only releases are replaced:
    * snapshots, betas and alphas the player installed stay, with their installations.
    *   remove: [id]                          older installed versions to uninstall
-   *   move:   [{ profileId, name, from }]   installations set to an older version, moved to newId
-   *   keep:   [{ id, profiles: [name], reason }]  older versions kept, because the installations
-   *           named have mods that don't load on newId ('mods'; they stay on it), or because
-   *           it is running ('running')
-   * Installations that follow "latest release/snapshot" switch by themselves.
+   *   move:   [{ profileId, name, from, match }]  installations set to an older version, moved
+   *           to newId; match is the plan (see planModMatch) for their mods on newId
+   *   keep:   [{ id, profiles: [name], reason, mods? }]  older versions kept: 'mods' when the
+   *           installations named would have the enabled mods named in `mods` left off on
+   *           newId (they stay on it), see modsLeftOff; 'running' when it is running
+   * Installations that follow "latest release/snapshot" switch by themselves (the launch
+   * matches their mods). Fetches the catalog once (when an installation has mods) and
+   * downloads no mod files unless options.download; changes nothing else.
    */
-  async replacePlan(newId, newVj = null) {
+  async replacePlan(newId, newVj = null, { download = false } = {}) {
     if (!newVj) { try { newVj = await this.versions.versionJson(newId); } catch { newVj = null; } }
     const newEntry = { id: newId, releaseTime: newVj && newVj.releaseTime };
     const older = this.versions.installedIds()
@@ -254,44 +361,90 @@ class Launcher extends EventEmitter {
       .filter((id) => compareVersions(this.versions.installedVersionJson(id) || { id }, newEntry) < 0);
     const running = new Set([...this.running.values()].map((r) => r.versionId));
     const plan = { remove: [], move: [], keep: [] };
+    const olderSet = new Set(older);
+    const hasMods = (p) => this.mods.list(this.profiles.gameDirFor(p)).length > 0;
+    if (this.profiles.list().some((p) => olderSet.has(p.version) && hasMods(p))) await this.catalog.get({ refresh: true });
     for (const id of older) {
-      const pinned = this.profiles.list().filter((p) => p.version === id);
-      // Every installation moves, unless its mods don't load on the new version.
-      const blocked = pinned.filter((p) => !this.modsWorkOn(p, newId, newVj));
-      for (const p of pinned) if (!blocked.includes(p)) plan.move.push({ profileId: p.id, name: p.name, from: id });
-      if (blocked.length) plan.keep.push({ id, profiles: blocked.map((p) => p.name), reason: 'mods' });
+      const blocked = [];
+      const blockingMods = [];
+      for (const p of this.profiles.list().filter((x) => x.version === id)) {
+        const match = await this.matchPlanFor(p, newId, newVj, { refresh: false, download });
+        const leftOff = this.modsLeftOff(p, newId, newVj, match);
+        if (!leftOff.length) { plan.move.push({ profileId: p.id, name: p.name, from: id, match }); continue; }
+        blocked.push(p.name);
+        for (const n of leftOff) if (!blockingMods.includes(n)) blockingMods.push(n);
+      }
+      if (blocked.length) plan.keep.push({ id, profiles: blocked, reason: 'mods', mods: blockingMods });
       else if (running.has(id)) plan.keep.push({ id, profiles: [], reason: 'running' });
       else plan.remove.push(id);
     }
     return plan;
   }
 
-  /** Would this installation's enabled mods load on game version `versionId`? */
-  modsWorkOn(profile, versionId, vj) {
-    if (!profile.modsEnabled) return true;
-    const mods = this.mods.list(this.profiles.gameDirFor(profile)).filter((m) => m.enabled);
-    if (!mods.length) return true;
-    if (!vj || !vj.modApi) return false; // the new version can't load mods at all
-    const { issues } = this.mods.resolve(mods, { gameVersion: versionId, modApi: vj.modApi });
-    return !issues.some((i) => i.severity === 'error');
+  /**
+   * Names of the enabled mods that moving this installation to game version `versionId`
+   * would leave off: those its match plan turns off or, when the catalog cannot be
+   * reached (offline plan), those that don't load there. None while its mods are switched off.
+   */
+  modsLeftOff(profile, versionId, vj, match) {
+    if (!profile.modsEnabled) return [];
+    const gameDir = this.profiles.gameDirFor(profile);
+    const enabled = this.mods.list(gameDir).filter((m) => m.enabled);
+    const nameOf = (m) => (m.manifest && m.manifest.name) || m.file;
+    if (!enabled.length) return [];
+    if (match.offline) {
+      if (!vj || !vj.modApi) return enabled.map(nameOf); // the new version can't load mods at all
+      const { issues } = this.mods.resolve(enabled, { gameVersion: versionId, modApi: vj.modApi });
+      const bad = new Set(issues.filter((i) => i.severity === 'error').map((i) => i.modId));
+      return enabled.filter((m) => bad.has(m.manifest ? m.manifest.id : m.file)).map(nameOf);
+    }
+    const on = new Set(enabled.filter((m) => m.manifest).map((m) => m.manifest.id));
+    const pack = this.modpacks.installed(gameDir);
+    return match.disable
+      .filter((d) => (d.kind === 'pack' ? Boolean(pack && pack.mods.some((m) => on.has(m.id))) : on.has(d.id)))
+      .map((d) => d.name);
   }
 
   /**
    * Install a new game version. mode 'keep' leaves older versions installed; 'replace'
    * also carries out replacePlan: moves installations set to an older version over to
-   * the new one and uninstalls the older versions. Returns { versionId, removed, moved, kept }.
+   * the new one, matching their mods to it (each `moved` entry carries its plan as `match`),
+   * and uninstalls the older versions. The plans are made (and their files downloaded)
+   * here, right before they are applied. An installation whose mods cannot be matched
+   * stays on its version, which is then kept (in `kept`, with the error as reason).
+   * options.matchMods: 'apply' (default; the player confirmed the prompt that showed the
+   * plans) or 'defer' (the update runs unattended, from the game-updates setting): an
+   * installation whose mods would change moves to the new version with its mods as they
+   * are, and its `moved` entry has `modsDeferred: true`; its last launched version is not
+   * touched, so its next launch shows the plan and asks. Installations that would have
+   * enabled mods turned off are held back either way.
+   * Returns { versionId, removed, moved, kept }.
    */
-  async applyGameUpdate(id, mode = 'keep') {
+  async applyGameUpdate(id, mode = 'keep', { matchMods = 'apply' } = {}) {
     if (mode !== 'keep' && mode !== 'replace') throw new Error(`Unknown update mode: ${mode}`);
+    if (matchMods !== 'apply' && matchMods !== 'defer') throw new Error(`Unknown matchMods: ${matchMods}`);
     const vj = await this.installVersion(id);
     const result = { versionId: id, removed: [], moved: [], kept: [] };
     if (mode === 'replace') {
-      const plan = await this.replacePlan(id, vj);
+      const plan = await this.replacePlan(id, vj, { download: matchMods === 'apply' });
+      const stays = new Set();
       for (const m of plan.move) {
+        if (matchMods === 'defer' && !m.match.empty && !m.match.offline) {
+          this.profiles.update(m.profileId, { version: id });
+          result.moved.push({ ...m, modsDeferred: true });
+          continue;
+        }
+        try {
+          await this.applyModMatch(m.match); // before the version changes, so a failure leaves it as it was
+        } catch (err) {
+          stays.add(m.from);
+          result.kept.push({ id: m.from, profiles: [m.name], reason: `the mods of "${m.name}" could not be matched: ${err.message}` });
+          continue;
+        }
         this.profiles.update(m.profileId, { version: id });
         result.moved.push(m);
       }
-      for (const old of plan.remove) {
+      for (const old of plan.remove.filter((v) => !stays.has(v))) {
         try {
           this.uninstallVersion(old);
           result.removed.push(old);
@@ -318,8 +471,15 @@ class Launcher extends EventEmitter {
   }
 
   /**
-   * The catalog, annotated for one installation (when profileId is given):
-   * which version would be installed, what is installed, and what can be updated.
+   * The catalog, annotated for one installation (when profileId is given): which version
+   * would be installed, what is installed, and what can be updated.
+   * Mods: `best` fits the installation; `needs` is the game and mod API ranges of that
+   * version (of the newest when none fits); `update` is never set for a mod of the
+   * installation's pack (it updates with its pack).
+   * Modpacks: `best` is the version that fits the selected installation (without one,
+   * what a new installation would get); `forNew` is what a new installation would get;
+   * each `installedIn` entry has `best`, the version fitting that installation, and
+   * `update` when it is newer than the one installed there.
    */
   async browse(profileId = null, { refresh = false } = {}) {
     const cat = await this.catalog.get({ refresh });
@@ -329,6 +489,7 @@ class Launcher extends EventEmitter {
     if (gameDir) for (const m of this.mods.list(gameDir)) if (m.manifest) installed.set(m.manifest.id, m);
     const pack = gameDir ? this.modpacks.installed(gameDir) : null;
     const packMods = new Set(pack ? pack.mods.map((m) => m.id) : []);
+    const ranges = (v) => ({ gameVersions: v.gameVersions, modApi: v.modApi });
     const mods = cat.mods.map((e) => {
       const best = ctx ? bestVersion(e, { gameVersion: ctx.versionId, modApi: ctx.modApi }) : e.versions[0];
       const inst = installed.get(e.id);
@@ -336,25 +497,39 @@ class Launcher extends EventEmitter {
         id: e.id, name: e.name, description: e.description, authors: e.authors, license: e.license, homepage: e.homepage, source: e.source,
         latest: e.versions[0].version,
         best: best ? { version: best.version, dependencies: best.dependencies, optionalDependencies: best.optionalDependencies, size: best.size } : null,
-        needs: { gameVersions: e.versions[0].gameVersions, modApi: e.versions[0].modApi },
+        needs: ranges(best || e.versions[0]),
         installed: inst ? { version: inst.manifest.version, enabled: inst.enabled, fromPack: packMods.has(e.id) } : null,
-        update: Boolean(inst && best && semver.gt(best.version, inst.manifest.version)),
+        update: Boolean(inst && best && !packMods.has(e.id) && semver.gt(best.version, inst.manifest.version)),
       };
     });
     const profiles = this.profiles.list();
+    const contexts = new Map(ctx ? [[profileId, ctx]] : []); // game context per installation, read once
+    const contextOf = async (id) => {
+      if (!contexts.has(id)) contexts.set(id, await this.gameContext(id));
+      return contexts.get(id);
+    };
     const modpacks = [];
     for (const e of cat.modpacks) {
-      const installedIn = profiles
-        .map((p) => ({ p, s: this.modpacks.installed(this.profiles.gameDirFor(p)) }))
-        .filter(({ s }) => s && s.id === e.id)
-        .map(({ p, s }) => ({ profileId: p.id, name: p.name, version: s.version }));
-      const best = await this.bestPackVersion(e);
+      const installedIn = [];
+      for (const p of profiles) {
+        const s = this.modpacks.installed(this.profiles.gameDirFor(p));
+        if (!s || s.id !== e.id) continue;
+        const c = await contextOf(p.id);
+        const fit = bestVersion(e, { gameVersion: c.versionId, modApi: c.modApi });
+        installedIn.push({ profileId: p.id, name: p.name, version: s.version, best: fit ? fit.version : null,
+          update: Boolean(fit && semver.valid(s.version) && semver.gt(fit.version, s.version)) });
+      }
+      const forNew = await this.bestPackVersion(e);
+      const fitHere = ctx ? bestVersion(e, { gameVersion: ctx.versionId, modApi: ctx.modApi }) : null;
+      const best = ctx ? (fitHere ? { version: fitHere, game: ctx } : null) : forNew;
+      const summary = (b) => (b ? { version: b.version.version, mods: b.version.mods.length, size: b.version.size, gameVersion: b.game.versionId } : null);
       modpacks.push({
         id: e.id, name: e.name, description: e.description, authors: e.authors, license: e.license, homepage: e.homepage, source: e.source,
         latest: e.versions[0].version,
-        best: best ? { version: best.version.version, mods: best.version.mods.length, size: best.version.size, gameVersion: best.game.versionId } : null,
-        needs: { gameVersions: e.versions[0].gameVersions, modApi: e.versions[0].modApi },
-        installedIn: installedIn.map((i) => ({ ...i, update: Boolean(best && semver.gt(best.version.version, i.version)) })),
+        best: summary(best),
+        forNew: summary(forNew),
+        needs: ranges(best ? best.version : e.versions[0]),
+        installedIn,
       });
     }
     return { sources: cat.sources, fetchedAt: cat.fetchedAt, context: ctx, modpack: pack ? { id: pack.id, name: pack.name, version: pack.version } : null, mods, modpacks };
@@ -417,6 +592,7 @@ class Launcher extends EventEmitter {
       const prev = installed.get(f.id);
       const { file } = this.mods.install(gameDir, f.file);
       if (prev && !prev.enabled) this.mods.setEnabled(gameDir, file, false); // an update keeps a disabled mod disabled
+      modMatch.recordOrigin(gameDir, f.id, 'catalog');
     }
     for (const m of enable) this.mods.setEnabled(gameDir, m.file, true);
     return { installed: files.map(({ id, name, version }) => ({ id, name, version })), enabled: enable.map((m) => m.manifest.id) };
@@ -453,9 +629,20 @@ class Launcher extends EventEmitter {
 
   /**
    * Launch an installation. Installs the version first if needed.
-   * options.safeMode: start without mods. options.ignoreModErrors: launch even with mod errors.
+   * options.safeMode: start without mods. options.ignoreModErrors: launch even with mod errors
+   * (leaving out mods with errors and every mod that needs a left-out mod).
+   *
+   * When the resolved game version differs from the one the installation last launched
+   * (or it has mods and never launched), its mods are matched first: a plan that changes
+   * something rejects with err.code 'MOD_MATCH' and err.plan, unless options.matchMods is
+   * 'apply' (carry it out, then launch). The version
+   * is recorded as launched only once the game process has started. If the catalog cannot
+   * be reached the launch goes on to the usual mod checks, and is asked again next time.
+   * options.shownLines: with 'apply', the lines (describeModMatch) the player agreed to; the
+   * plan is made again here, and if its lines differ it rejects with 'MOD_MATCH' again.
    */
-  async launch(profileId, { safeMode = false, ignoreModErrors = false } = {}) {
+  async launch(profileId, { safeMode = false, ignoreModErrors = false, matchMods, shownLines = null } = {}) {
+    if (matchMods !== undefined && matchMods !== 'apply') throw new Error(`Unknown matchMods: ${matchMods}`);
     const profile = this.profiles.get(profileId);
     const settings = this.settings.get();
     if (!this.versions.cachedManifest()) await this.versions.refresh();
@@ -466,6 +653,33 @@ class Launcher extends EventEmitter {
       : await this.installVersion(versionId);
     const versionDir = this.paths.versionDir(versionId);
     const gameDir = this.profiles.gameDirFor(profile);
+
+    // Match mods to a game version not launched before. Skipped in safe mode and while the
+    // installation's mods are switched off (nothing is recorded then, so it is asked later).
+    let recordVersion = false;
+    if (!safeMode && profile.modsEnabled) {
+      const last = modMatch.readModState(gameDir).lastLaunchedVersion;
+      const changed = last === null ? this.mods.list(gameDir).length > 0 : last !== versionId;
+      recordVersion = true;
+      if (changed) {
+        // The catalog as last fetched (fetched again when over 10 minutes old), so an
+        // unreachable catalog costs at most one try every 10 minutes, not every launch.
+        const plan = await this.matchPlanFor(profile, versionId, versionJson, { refresh: false });
+        if (plan.offline) {
+          recordVersion = false;
+        } else if (!plan.empty) {
+          const lines = modMatch.describeModMatch(plan);
+          const agreed = matchMods === 'apply' && (!shownLines || JSON.stringify(lines) === JSON.stringify(shownLines));
+          if (!agreed) {
+            const err = new Error(`Mods need to change for game ${versionId}:\n${lines.map((l) => `- ${l}`).join('\n')}`);
+            err.code = 'MOD_MATCH';
+            err.plan = plan;
+            throw err;
+          }
+          await this.applyModMatch(plan);
+        }
+      }
+    }
 
     let modsManifest = null;
     const useMods = profile.modsEnabled && !safeMode && Boolean(versionJson.modApi);
@@ -479,8 +693,15 @@ class Launcher extends EventEmitter {
         err.issues = errors;
         throw err;
       }
-      // When ignoring errors, only load mods that have no errors of their own.
+      // When ignoring errors, leave out mods with errors and every mod that needs a left-out mod.
       const bad = new Set(errors.map((e) => e.modId));
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const m of order) {
+          if (bad.has(m.manifest.id)) continue;
+          if (Object.keys(m.manifest.dependencies || {}).some((dep) => bad.has(dep))) { bad.add(m.manifest.id); grew = true; }
+        }
+      }
       const loadable = order.filter((m) => !bad.has(m.manifest.id));
       modsManifest = this.mods.writeLaunchManifest(gameDir, loadable, { gameVersion: versionId, modApi: versionJson.modApi });
     }
@@ -501,6 +722,13 @@ class Launcher extends EventEmitter {
       detached,
       onOutput: (stream, text) => this.emit('log', { runId, stream, text }),
     });
+    if (recordVersion) {
+      child.once('spawn', () => {
+        if (!modMatch.updateModState(gameDir, (st) => { st.lastLaunchedVersion = versionId; })) {
+          this.emit('log', { runId, stream: 'launcher', text: `Could not record the launched version in ${modMatch.MOD_STATE_FILE(gameDir)}\n` });
+        }
+      });
+    }
     this.running.set(runId, { child, profileId, versionId, startedAt: Date.now(), logFile });
     this.profiles.touch(profileId);
     this.emit('log', { runId, stream: 'launcher', text: `Starting ${versionId} for "${profile.name}"\n> ${plan.command} ${plan.args.join(' ')}\n` });

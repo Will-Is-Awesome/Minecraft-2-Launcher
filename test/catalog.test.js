@@ -8,7 +8,8 @@ const AdmZip = require('adm-zip');
 const { normalizeIndex, bestVersion } = require('../src/core/catalog');
 const { Launcher } = require('../src/core/launcher');
 const { build } = require('../tools/build-dev-repo');
-const { tmpDir, writeMod } = require('./helpers');
+const helpers = require('./helpers');
+const { tmpDir, writeMod } = helpers;
 
 const manifestPath = build(tmpDir('bh-repo-'));
 const devIndex = path.join(path.dirname(manifestPath), 'content-index.json');
@@ -74,7 +75,8 @@ test('browse merges sources, reports a broken one, and annotates an installation
   const sky = b.mods.find((m) => m.id === 'sky_biomes');
   assert.strictEqual(sky.best, null, 'sky_biomes needs game 0.2.0');
   assert.strictEqual(b.mods.find((m) => m.id === 'more_ores').best.version, '1.2.0');
-  assert.strictEqual(b.modpacks[0].best.gameVersion, '0.2.0');
+  // The pack row fits the selected installation; a new installation would get the newest release.
+  assert.deepStrictEqual([b.modpacks[0].best.gameVersion, b.modpacks[0].forNew.gameVersion], ['0.1.0', '0.2.0']);
 });
 
 test('installing a mod pulls in its required dependencies', async () => {
@@ -141,4 +143,77 @@ test('modpacks install from the catalog as a new installation, then update in pl
   assert.ok(b.mods.find((m) => m.id === 'more_ores').installed.fromPack);
   const again = await l.installCatalogModpack('ruby_starter', { profileId: profile.id });
   assert.deepStrictEqual(again.result.unchanged.sort(), ['more_ores', 'ore_tools']);
+});
+
+// ---------- Browse: pack mods, "needs" and pack versions per installation ----------
+
+test('browse offers no update for a mod that belongs to the pack; other mods still update', async () => {
+  const repo = helpers.writeRepo({
+    mods: [
+      { id: 'alpha', version: '1.0.0', gameVersions: '>=0.1.0' }, { id: 'alpha', version: '1.1.0', gameVersions: '>=0.1.0' },
+      { id: 'beta', version: '1.0.0', gameVersions: '>=0.1.0' }, { id: 'beta', version: '1.1.0', gameVersions: '>=0.1.0' },
+    ],
+    packs: [{ id: 'pk', version: '1.0.0', gameVersions: '>=0.1.0', mods: [{ id: 'alpha', version: '1.0.0' }] }],
+  });
+  const l = newLauncher([repo.index]);
+  const profile = l.profiles.create({ name: 'P', version: '0.1.0' });
+  await l.installModpack(repo.files['pack:pk@1.0.0'], { profileId: profile.id });
+  await l.installCatalogMod(profile.id, 'beta', { want: '1.0.0' });
+  const b = await l.browse(profile.id, { refresh: true });
+  const alpha = b.mods.find((m) => m.id === 'alpha');
+  const beta = b.mods.find((m) => m.id === 'beta');
+  assert.deepStrictEqual([alpha.installed.fromPack, alpha.best.version, alpha.update], [true, '1.1.0', false]);
+  assert.deepStrictEqual([beta.installed.fromPack, beta.best.version, beta.update], [false, '1.1.0', true]);
+});
+
+test('browse "needs" gives the ranges of the version that fits the installation, else of the newest', async () => {
+  const repo = helpers.writeRepo({
+    mods: [
+      { id: 'gamma', version: '1.0.0', gameVersions: '>=0.1.0', modApi: '^1.0.0' },
+      { id: 'gamma', version: '2.0.0', gameVersions: '>=0.2.0', modApi: '^1.1.0' },
+      { id: 'delta', version: '1.0.0', gameVersions: '>=0.2.0', modApi: '^1.1.0' },
+      { id: 'delta', version: '3.0.0', gameVersions: '>=0.3.0', modApi: '^1.2.0' },
+    ],
+  });
+  const l = newLauncher([repo.index]);
+  const old = l.profiles.create({ name: 'Old', version: '0.1.0' });
+  const b = await l.browse(old.id, { refresh: true });
+  assert.deepStrictEqual(b.mods.find((m) => m.id === 'gamma').needs, { gameVersions: '>=0.1.0', modApi: '^1.0.0' });
+  assert.deepStrictEqual(b.mods.find((m) => m.id === 'delta').needs, { gameVersions: '>=0.3.0', modApi: '^1.2.0' }, 'none fits: the newest');
+  const newer = l.profiles.create({ name: 'New', version: '0.2.0' });
+  const b2 = await l.browse(newer.id);
+  assert.deepStrictEqual(b2.mods.find((m) => m.id === 'gamma').needs, { gameVersions: '>=0.2.0', modApi: '^1.1.0' });
+  assert.deepStrictEqual(b2.mods.find((m) => m.id === 'delta').needs, { gameVersions: '>=0.2.0', modApi: '^1.1.0' });
+  const none = await l.browse(null);
+  assert.deepStrictEqual(none.mods.find((m) => m.id === 'gamma').needs, { gameVersions: '>=0.2.0', modApi: '^1.1.0' });
+});
+
+test('browse shows the pack version that fits the selected installation, and updates each installation to its own fit', async () => {
+  // 2.0.0 only fits the snapshot, which a new installation never picks (releases only).
+  const pm = [{ id: 'alpha', version: '1.0.0' }];
+  const repo = helpers.writeRepo({
+    packs: [
+      { id: 'pk', name: 'Pk', version: '1.0.0', gameVersions: '>=0.1.0', modApi: '^1.0.0', mods: pm },
+      { id: 'pk', name: 'Pk', version: '2.0.0', gameVersions: '>=0.3.0-0', modApi: '^1.1.0', mods: pm },
+    ],
+  });
+  const l = newLauncher([repo.index]);
+  const snap = l.profiles.create({ name: 'Snap', version: '0.3.0-snap.1' });
+  const rel = l.profiles.create({ name: 'Rel', version: '0.1.0' });
+  await l.installModpack(repo.files['pack:pk@1.0.0'], { profileId: snap.id });
+  await l.installModpack(repo.files['pack:pk@1.0.0'], { profileId: rel.id });
+  const b = await l.browse(snap.id, { refresh: true });
+  // Installing into the snapshot installation picks 2.0.0, and Browse with it selected shows 2.0.0.
+  assert.strictEqual((await l.bestPackVersion(l.catalog.modpack('pk'), snap.id)).version.version, '2.0.0');
+  const pk = b.modpacks.find((p) => p.id === 'pk');
+  assert.deepStrictEqual([pk.best.version, pk.best.gameVersion], ['2.0.0', '0.3.0-snap.1']);
+  const where = (bb) => Object.fromEntries(bb.modpacks[0].installedIn.map((i) => [i.name, [i.best, i.update]]));
+  assert.deepStrictEqual(where(b), { Snap: ['2.0.0', true], Rel: ['1.0.0', false] });
+  // A new installation would get 1.0.0 (on a release).
+  assert.deepStrictEqual([pk.forNew.version, pk.forNew.gameVersion], ['1.0.0', '0.2.0']);
+  const b2 = await l.browse(rel.id);
+  assert.deepStrictEqual([b2.modpacks[0].best.version, b2.modpacks[0].best.gameVersion], ['1.0.0', '0.1.0']);
+  assert.deepStrictEqual(where(b2), { Snap: ['2.0.0', true], Rel: ['1.0.0', false] });
+  const none = await l.browse(null);
+  assert.strictEqual(none.modpacks[0].best.version, '1.0.0');
 });

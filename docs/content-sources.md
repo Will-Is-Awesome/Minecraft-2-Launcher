@@ -26,12 +26,15 @@ Minecraft-2-Modding-Support's `docs/content-index.md`.
 - A source on the web can only point downloads at the web, never at files on your computer.
 - Mods that need a newer game show what they need instead of an Install button.
 
-**Modpacks** install as a new installation on the newest game version that can run them. If an installation already has the pack, the launcher offers to update it. Updating works like importing a newer pack file (see [modpack-format.md](modpack-format.md)).
+**Modpacks** install as a new installation on the newest game version that can run them. If an installation already has the pack, the launcher offers to update it to the newest pack version that fits that installation's game. With an installation chosen in **Versions for**, each pack shows the version that fits it. Updating works like importing a newer pack file (see [modpack-format.md](modpack-format.md)).
 
 **Updates.** The Mods page checks the sources for newer compatible versions:
 - **Update all** updates the mods you installed yourself.
 - **Update pack** updates a modpack and its mods together. Mods that came with a pack aren't updated one by one.
 - A mod you disabled stays disabled after an update.
+- In Browse, a mod that came with the installation's pack has no update button of its own: it updates with its pack.
+
+**When the game version changes** (Edit, Install and replace, or the first Play on a new version), the launcher swaps catalog mods and the pack to the newest versions that fit, up or down, after showing what will change. **Match mods to this version** on the Mods page does the same on request. See the README.
 
 ## Offline
 

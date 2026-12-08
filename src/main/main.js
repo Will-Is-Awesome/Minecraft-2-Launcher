@@ -11,6 +11,7 @@ if (DEV && !process.env.BLOCKHAVEN_HOME) {
 }
 
 const { Launcher } = require('../core/launcher');
+const { describeModMatch } = require('../core/mod-match');
 const pkg = require('../../package.json');
 
 const launcher = new Launcher({ launcherVersion: pkg.version });
@@ -90,13 +91,16 @@ launcher.on('game', (p) => {
   if (p.state === 'exited' && win && win.isMinimized() && launcher.runningGames().length === 0) win.restore();
 });
 
-// Errors cross IPC as plain objects so the renderer keeps code/issues.
+// A mod-match plan with the lines the player sees, so the renderer builds no sentences.
+const withLines = (plan) => (plan ? { ...plan, lines: describeModMatch(plan) } : plan);
+
+// Errors cross IPC as plain objects so the renderer keeps code/issues/plan.
 function handle(name, fn) {
   ipcMain.handle(`bh:${name}`, async (_event, ...args) => {
     try {
       return { ok: true, value: await fn(...args) };
     } catch (err) {
-      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null } };
+      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null, plan: withLines(err.plan) || null } };
     }
   });
 }
@@ -126,7 +130,7 @@ handle('versionDetails', (id) => launcher.versions.versionJson(id));
 
 handle('listMods', (profileId) => launcher.modsFor(profileId));
 handle('setModEnabled', (profileId, file, enabled) => launcher.mods.setEnabled(launcher.gameDir(profileId), file, enabled));
-handle('removeMod', (profileId, file, enabled) => launcher.mods.remove(launcher.gameDir(profileId), file, enabled));
+handle('removeMod', (profileId, file, enabled) => launcher.removeMod(profileId, file, enabled));
 handle('addModFiles', async (profileId) => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Add mods',
@@ -136,7 +140,7 @@ handle('addModFiles', async (profileId) => {
   const added = [];
   const failed = [];
   for (const file of r.canceled ? [] : r.filePaths) {
-    try { added.push(launcher.mods.install(launcher.gameDir(profileId), file).manifest.name); } catch (err) { failed.push(`${path.basename(file)}: ${err.message}`); }
+    try { added.push(launcher.installModFile(profileId, file).manifest.name); } catch (err) { failed.push(`${path.basename(file)}: ${err.message}`); }
   }
   return { added, failed };
 });
@@ -178,6 +182,11 @@ handle('exportModpack', async (profileId, meta = {}) => {
   return { file: path.basename(out.file), mods: out.mods.length };
 });
 
+// Matching an installation's mods to a game version (see Launcher.previewModMatch).
+handle('planModMatch', async (profileId, opts) => withLines(await launcher.previewModMatch(profileId, opts || {})));
+handle('applyModMatch', (plan) => launcher.applyModMatch(plan));
+handle('updateProfileVersion', (profileId, version, opts) => launcher.updateProfileVersion(profileId, version, opts || {}));
+
 handle('browseCatalog', (profileId, opts) => launcher.browse(profileId || null, opts));
 handle('installCatalogMod', (profileId, modId) => launcher.installCatalogMod(profileId, modId));
 handle('updateCatalogMods', (profileId, ids) => launcher.updateCatalogMods(profileId, ids || null));
@@ -200,9 +209,13 @@ handle('launch', async (profileId, opts) => {
 handle('stopGame', (runId) => launcher.stop(runId));
 
 // Game updates (the renderer asks the player what to do).
-handle('checkGameUpdate', (opts) => launcher.checkGameUpdate(opts || {}));
+handle('checkGameUpdate', async (opts) => {
+  const u = await launcher.checkGameUpdate(opts || {});
+  if (u && u.replace) u.replace.move = u.replace.move.map((m) => ({ ...m, match: withLines(m.match) }));
+  return u;
+});
 handle('skipGameVersion', (id) => launcher.skipGameVersion(id));
-handle('applyGameUpdate', (id, mode) => launcher.applyGameUpdate(id, mode));
+handle('applyGameUpdate', (id, mode, opts) => launcher.applyGameUpdate(id, mode, opts || {}));
 
 // The launcher's own updates.
 handle('launcherUpdateState', () => selfUpdate.state);
