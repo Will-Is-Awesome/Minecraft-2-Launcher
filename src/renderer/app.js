@@ -245,7 +245,8 @@ async function launchProfile(profileId, opts = {}) {
     if (err.code === 'MOD_MATCH' && err.plan) {
       const go = await confirmModMatch(err.plan, 'Continue');
       state.launching = false;
-      if (go) return launchProfile(profileId, { ...opts, matchMods: 'apply' });
+      // The lines shown go along: if the plan changed meanwhile, the player is asked again.
+      if (go) return launchProfile(profileId, { ...opts, matchMods: 'apply', shownLines: err.plan.lines });
     } else if (err.code === 'MOD_ERRORS') {
       const pick = await choice('Mod problems', [
         'Some mods in this installation have problems:',
@@ -261,7 +262,7 @@ async function launchProfile(profileId, opts = {}) {
       if (pick === 'mods') { state.modsProfile = profileId; showPage('mods'); }
       if (pick === 'safe') return launchProfile(profileId, { safeMode: true });
       // A matchMods choice made for this launch carries over.
-      if (pick === 'force') return launchProfile(profileId, { ignoreModErrors: true, ...(opts.matchMods ? { matchMods: opts.matchMods } : {}) });
+      if (pick === 'force') return launchProfile(profileId, { ignoreModErrors: true, ...(opts.matchMods ? { matchMods: opts.matchMods, shownLines: opts.shownLines } : {}) });
     } else {
       toast(err.message, 'error');
     }
@@ -401,18 +402,29 @@ $('#inst-dialog').addEventListener('close', async () => {
 // The game version changed in the edit dialog: show what happens to the mods first.
 // Cancel keeps the old version (the other changes are saved).
 async function saveWithNewVersion(profile, input) {
-  const plan = await safe(() => bh.planModMatch(profile.id, { version: input.version }));
-  if (!plan) return;
+  const checking = el('div', { class: 'toast' }, `Checking the mods for ${versionLabel(input.version)}…`);
+  $('#toasts').append(checking);
+  let plan;
+  try {
+    plan = await bh.planModMatch(profile.id, { version: input.version });
+  } catch (err) {
+    plan = { offline: true, error: err.message };
+  } finally {
+    checking.remove();
+  }
   if (plan.offline || plan.empty) {
-    // Nothing to match, or the catalog can't be reached (the launch checks again).
-    if (await safe(() => bh.updateProfile(profile.id, input))) toast('Installation saved');
+    // Nothing to match, or the mods can't be checked now (the launch checks again).
+    if (await safe(() => bh.updateProfile(profile.id, input))) {
+      toast(plan.offline ? `Installation saved. The mods could not be checked${plan.error ? ` (${plan.error})` : ''}; they are checked again when you play.` : 'Installation saved');
+    }
     return;
   }
   const go = await confirmModMatch(plan, 'Save and match mods');
   const saved = await safe(() => bh.updateProfile(profile.id, { ...input, version: profile.version }));
   if (!saved) return;
   if (!go) { toast(`Installation saved; it stays on ${versionLabel(profile.version)}`); return; }
-  const r = await safe(() => bh.updateProfileVersion(profile.id, input.version));
+  // The plan that was shown is the one carried out.
+  const r = await safe(() => bh.updateProfileVersion(profile.id, input.version, { plan }));
   if (r) toast(r.match ? `Installation saved; its mods now match game ${plan.versionId}` : 'Installation saved');
 }
 
@@ -633,7 +645,7 @@ function browseModRow(m) {
     // A pack's mod updates with its pack, never on its own.
     const packName = d.modpack ? d.modpack.name : 'its pack';
     actions = [el('span', { class: 'tag ok', title: `Updates with ${packName}` }, `in pack · ${m.installed.version}`)];
-    if (m.best && m.best.version !== m.installed.version) actions.unshift(el('span', { class: 'muted small' }, `updates with ${packName}`));
+    if (m.best && m.best.version !== m.installed.version) actions.unshift(el('span', { class: 'muted small' }, `changes with ${packName}`));
     if (!m.installed.enabled) actions.push(el('span', { class: 'tag' }, 'disabled'));
   } else if (m.installed) {
     actions = [el('span', { class: 'tag ok' }, `installed · ${m.installed.version}`)];

@@ -8,7 +8,8 @@ const AdmZip = require('adm-zip');
 const { normalizeIndex, bestVersion } = require('../src/core/catalog');
 const { Launcher } = require('../src/core/launcher');
 const { build } = require('../tools/build-dev-repo');
-const { tmpDir, writeMod } = require('./helpers');
+const helpers = require('./helpers');
+const { tmpDir, writeMod } = helpers;
 
 const manifestPath = build(tmpDir('bh-repo-'));
 const devIndex = path.join(path.dirname(manifestPath), 'content-index.json');
@@ -145,7 +146,6 @@ test('modpacks install from the catalog as a new installation, then update in pl
 });
 
 // ---------- Browse: pack mods, "needs" and pack versions per installation ----------
-const helpers = require('./helpers');
 
 test('browse offers no update for a mod that belongs to the pack; other mods still update', async () => {
   const repo = helpers.writeRepo({

@@ -182,24 +182,8 @@ handle('exportModpack', async (profileId, meta = {}) => {
   return { file: path.basename(out.file), mods: out.mods.length };
 });
 
-// Matching an installation's mods to a game version. opts.version: a version setting
-// (an id or 'latest-release'/'latest-snapshot') to plan for instead of the one it runs; an
-// unknown version gives an empty plan. A catalog file that cannot be had counts as an
-// unreachable catalog (an offline plan).
-handle('planModMatch', async (profileId, { version } = {}) => {
-  let versionId;
-  if (version) {
-    if (!launcher.versions.cachedManifest() && launcher.versions.manifestUrl()) await launcher.versions.refresh();
-    versionId = launcher.versions.resolveId(version);
-    if (!versionId) return withLines({ profileId, versionId: null, modApi: null, offline: false, empty: true, changes: [], disable: [], enable: [], untouched: [], majorChange: false });
-  }
-  try {
-    return withLines(await launcher.planModMatch(profileId, { versionId }));
-  } catch (err) {
-    if (err.code !== 'CATALOG_FILE') throw err;
-    return withLines({ profileId, versionId: versionId || null, modApi: null, offline: true, error: err.message, empty: true, changes: [], disable: [], enable: [], untouched: [], majorChange: false });
-  }
-});
+// Matching an installation's mods to a game version (see Launcher.previewModMatch).
+handle('planModMatch', async (profileId, opts) => withLines(await launcher.previewModMatch(profileId, opts || {})));
 handle('applyModMatch', (plan) => launcher.applyModMatch(plan));
 handle('updateProfileVersion', (profileId, version, opts) => launcher.updateProfileVersion(profileId, version, opts || {}));
 

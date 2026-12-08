@@ -7,7 +7,7 @@ const path = require('path');
 const { Launcher } = require('../src/core/launcher');
 const { build } = require('../tools/build-dev-repo');
 const { tmpDir, writeMod, writeRepo } = require('./helpers');
-const { readModState, updateModState } = require('../src/core/mod-match');
+const { readModState, updateModState, describeModMatch } = require('../src/core/mod-match');
 
 const manifestPath = build(tmpDir('bh-repo-'));
 const devCatalog = path.join(path.dirname(manifestPath), 'content-index.json');
@@ -197,6 +197,63 @@ test('updateProfileVersion swaps mods to the new version', async () => {
   const latest = await l.updateProfileVersion(profile.id, 'latest-release');
   assert.strictEqual(latest.profile.version, 'latest-release');
   assert.deepStrictEqual(latest.match.changed, []);
+});
+
+// The strict repo plus Alpha 2.1.0: what the catalog looks like after the player was shown a plan.
+const laterRepo = writeRepo({ mods: [
+  { id: 'alpha', name: 'Alpha', version: '1.0.0', gameVersions: '>=0.1.0 <0.2.0' },
+  { id: 'alpha', name: 'Alpha', version: '2.0.0', gameVersions: '>=0.2.0' },
+  { id: 'alpha', name: 'Alpha', version: '2.1.0', gameVersions: '>=0.2.0' },
+] });
+
+test('the edit dialog applies the plan it showed, even when the catalog changed since', async () => {
+  const l = newLauncher(strictRepo.index);
+  const profile = l.profiles.create({ name: 'Edited', version: '0.1.0' });
+  await l.installCatalogMod(profile.id, 'alpha');
+  const shown = await l.previewModMatch(profile.id, { version: '0.2.0' });
+  assert.deepStrictEqual(shown.changes, [{ id: 'alpha', name: 'Alpha', kind: 'mod', from: '1.0.0', to: '2.0.0' }]);
+  assert.deepStrictEqual(folder(l, profile.id), [['alpha-1.0.0.bhmod', true]], 'previewing changes nothing');
+  l.settings.update({ contentSources: [laterRepo.index] });
+  const r = await l.updateProfileVersion(profile.id, '0.2.0', { plan: shown });
+  assert.deepStrictEqual([r.profile.version, r.match.changed.map((c) => c.to)], ['0.2.0', ['2.0.0']]);
+  assert.deepStrictEqual(folder(l, profile.id), [['alpha-2.0.0.bhmod', true]]);
+  // A plan made for another version is not used: it plans again.
+  const back = await l.updateProfileVersion(profile.id, '0.1.0', { plan: shown });
+  assert.deepStrictEqual(back.match.changed.map((c) => c.to), ['1.0.0']);
+});
+
+test('previewModMatch downloads nothing and leaves the catalog alone for an installation without mods', async () => {
+  const l = newLauncher(path.join(tmpDir(), 'gone', 'index.json'));
+  const plain = l.profiles.create({ name: 'Plain', version: '0.1.0' });
+  const p = await l.previewModMatch(plain.id, { version: '0.2.0' });
+  assert.deepStrictEqual([p.versionId, p.offline, p.empty], ['0.2.0', false, true]);
+  // With mods and no catalog: an offline plan.
+  l.mods.install(l.gameDir(plain.id), strictRepo.files['alpha@1.0.0']);
+  assert.strictEqual((await l.previewModMatch(plain.id, { version: '0.2.0' })).offline, true);
+  // With the catalog: the plan, without downloading the new file.
+  l.settings.update({ contentSources: [strictRepo.index] });
+  const q = await l.previewModMatch(plain.id, { version: '0.2.0' });
+  assert.deepStrictEqual(q.changes.map((c) => c.to), ['2.0.0']);
+  const cache = l.paths.downloads;
+  const files = [];
+  const walk = (d) => { if (fs.existsSync(d)) for (const n of fs.readdirSync(d)) { const f = path.join(d, n); if (fs.statSync(f).isDirectory()) walk(f); else files.push(n); } };
+  walk(cache);
+  assert.deepStrictEqual(files, []);
+});
+
+test('launch with apply asks again when the plan differs from the one the player was shown', async () => {
+  const { l, id, output } = movedInstallation(strictRepo);
+  let shown;
+  await assert.rejects(l.launch(id), (err) => { shown = describeModMatch(err.plan); return err.code === 'MOD_MATCH'; });
+  l.settings.update({ contentSources: [laterRepo.index] });
+  await l.catalog.get({ refresh: true }); // launch plans from the catalog as last fetched
+  let again;
+  await assert.rejects(l.launch(id, { matchMods: 'apply', shownLines: shown }), (err) => { again = err.plan; return err.code === 'MOD_MATCH'; });
+  assert.deepStrictEqual(again.changes.map((c) => c.to), ['2.1.0']);
+  assert.deepStrictEqual(folder(l, id), [['alpha-1.0.0.bhmod', true]]);
+  const run = await l.launch(id, { matchMods: 'apply', shownLines: describeModMatch(again) });
+  assert.strictEqual(await waitForExit(l, run.runId), 0, output());
+  assert.deepStrictEqual(folder(l, id), [['alpha-2.1.0.bhmod', true]]);
 });
 
 test('launch asks before changing mods when the version changed since last launch', async () => {

@@ -237,20 +237,41 @@ class Launcher extends EventEmitter {
    * `version` may be 'latest-release'/'latest-snapshot': it is kept as the setting and
    * mods are matched to the version it resolves to. Plans before changing anything, so
    * a failed download leaves the old version and mods. options.matchMods false only sets
-   * the version. Returns { profile, match } where match is applyModMatch's result, or
-   * null when nothing was matched (matchMods false, catalog unreachable, version unknown).
+   * the version. options.plan: the plan the player was shown (from previewModMatch); it is
+   * carried out as it is when it was made for this installation and the version `version`
+   * resolves to, so the player gets what they agreed to; otherwise a plan is made here.
+   * Returns { profile, match } where match is applyModMatch's result, or null when nothing
+   * was matched (matchMods false, catalog unreachable, version unknown).
    */
-  async updateProfileVersion(profileId, version, { matchMods = true } = {}) {
+  async updateProfileVersion(profileId, version, { matchMods = true, plan: shown = null } = {}) {
     this.profiles.get(profileId);
     let plan = null;
     if (matchMods) {
       if (!this.versions.cachedManifest() && this.versions.manifestUrl()) await this.versions.refresh();
       const versionId = this.versions.resolveId(version);
-      if (versionId) plan = await this.planModMatch(profileId, { versionId });
+      if (shown && versionId && shown.profileId === profileId && shown.versionId === versionId) plan = shown;
+      else if (versionId) plan = await this.planModMatch(profileId, { versionId });
     }
     const profile = this.profiles.update(profileId, { version });
     const match = plan && !plan.offline ? await this.applyModMatch(plan) : null;
     return { profile, match };
+  }
+
+  /**
+   * What matching would do, to show the player before asking (the edit dialog, the Mods
+   * page). options.version: a version setting (an id, 'latest-release' or 'latest-snapshot')
+   * to plan for; default the one the installation is set to. Downloads no mod files
+   * (applyModMatch fetches them before changing anything) and does not reach the catalog
+   * when the installation has no mods. A version that cannot be resolved gives an empty
+   * plan with versionId null; a catalog that cannot be reached, an offline plan.
+   */
+  async previewModMatch(profileId, { version } = {}) {
+    const profile = this.profiles.get(profileId);
+    if (!this.versions.cachedManifest() && this.versions.manifestUrl()) await this.versions.refresh();
+    const versionId = this.versions.resolveId(version || profile.version);
+    let vj = null;
+    if (versionId) { try { vj = this.versions.installedVersionJson(versionId) || await this.versions.versionJson(versionId); } catch { vj = null; } }
+    return this.matchPlanFor(profile, versionId, vj, { download: false });
   }
 
   /**
@@ -262,7 +283,7 @@ class Launcher extends EventEmitter {
   async matchPlanFor(profile, versionId, vj, options = {}) {
     const modApi = (vj && vj.modApi) || null;
     const empty = { profileId: profile.id, versionId, modApi, offline: false, empty: true, changes: [], disable: [], enable: [], untouched: [], majorChange: false };
-    if (!this.mods.list(this.profiles.gameDirFor(profile)).length) return empty;
+    if (!versionId || !this.mods.list(this.profiles.gameDirFor(profile)).length) return empty;
     try {
       return await this.planModMatch(profile.id, { ...options, versionId });
     } catch (err) {
@@ -603,8 +624,10 @@ class Launcher extends EventEmitter {
    * 'apply' (carry it out, then launch) or 'skip' (launch without changing). The version
    * is recorded as launched only once the game process has started. If the catalog cannot
    * be reached the launch goes on to the usual mod checks, and is asked again next time.
+   * options.shownLines: with 'apply', the lines (describeModMatch) the player agreed to; the
+   * plan is made again here, and if its lines differ it rejects with 'MOD_MATCH' again.
    */
-  async launch(profileId, { safeMode = false, ignoreModErrors = false, matchMods } = {}) {
+  async launch(profileId, { safeMode = false, ignoreModErrors = false, matchMods, shownLines = null } = {}) {
     if (matchMods !== undefined && matchMods !== 'apply' && matchMods !== 'skip') throw new Error(`Unknown matchMods: ${matchMods}`);
     const profile = this.profiles.get(profileId);
     const settings = this.settings.get();
@@ -631,8 +654,10 @@ class Launcher extends EventEmitter {
         if (plan.offline) {
           recordVersion = false;
         } else if (!plan.empty) {
-          if (matchMods !== 'apply') {
-            const err = new Error(`Mods need to change for game ${versionId}:\n${modMatch.describeModMatch(plan).map((l) => `- ${l}`).join('\n')}`);
+          const lines = modMatch.describeModMatch(plan);
+          const agreed = matchMods === 'apply' && (!shownLines || JSON.stringify(lines) === JSON.stringify(shownLines));
+          if (!agreed) {
+            const err = new Error(`Mods need to change for game ${versionId}:\n${lines.map((l) => `- ${l}`).join('\n')}`);
             err.code = 'MOD_MATCH';
             err.plan = plan;
             throw err;
