@@ -183,3 +183,79 @@ test('replace keeps a version that is running', async () => {
   assert.deepStrictEqual(r.kept, [{ id: '0.1.0', profiles: [], reason: 'running' }]);
   assert.deepStrictEqual(l.versions.installedIds().sort(), ['0.1.0', '0.2.0']);
 });
+
+// Counts catalog fetches and catalog downloads from here on.
+function countCatalog(l) {
+  const n = { refresh: 0, download: 0 };
+  const refresh = l.catalog.refresh.bind(l.catalog);
+  const download = l.catalog.download.bind(l.catalog);
+  l.catalog.refresh = (...a) => { n.refresh++; return refresh(...a); };
+  l.catalog.download = (...a) => { n.download++; return download(...a); };
+  return n;
+}
+
+// Two installations on 0.1.0 with the catalog's Alpha 1.0.0 (2.0.0 fits 0.2.0).
+async function twoModded(repo = swapRepo) {
+  const l = newLauncher(repo.index);
+  await l.installVersion('0.1.0');
+  const a = l.profiles.create({ name: 'A', version: '0.1.0' });
+  const b = l.profiles.create({ name: 'B', version: '0.1.0' });
+  await l.installCatalogMod(a.id, 'alpha');
+  await l.installCatalogMod(b.id, 'alpha');
+  return { l, a, b };
+}
+
+test('the update check fetches the catalog once and downloads no mod files', async () => {
+  const { l } = await twoModded();
+  const n = countCatalog(l);
+  const u = await l.checkGameUpdate();
+  assert.deepStrictEqual(u.replace.move.map((m) => [m.name, m.match.changes.map((c) => c.to)]), [['A', ['2.0.0']], ['B', ['2.0.0']]]);
+  assert.deepStrictEqual(n, { refresh: 1, download: 0 });
+});
+
+test('with game updates set to keep or replace, the check does no planning', async () => {
+  const { l } = await twoModded();
+  const n = countCatalog(l);
+  for (const mode of ['keep', 'replace']) {
+    l.settings.update({ gameUpdates: mode });
+    const u = await l.checkGameUpdate();
+    assert.deepStrictEqual([u.versionId, u.replace], ['0.2.0', null]);
+  }
+  assert.deepStrictEqual(n, { refresh: 0, download: 0 });
+  l.settings.update({ gameUpdates: 'keep' });
+  assert.ok((await l.checkGameUpdate({ force: true })).replace, 'a forced check asks, so it plans');
+});
+
+test('replace leaves an installation whose mods fail to change on its version, and keeps that version', async () => {
+  const { l, a, b } = await twoModded();
+  const apply = l.applyModMatch.bind(l);
+  l.applyModMatch = (plan) => (plan.profileId === a.id ? Promise.reject(new Error('disk full')) : apply(plan));
+  const r = await l.applyGameUpdate('0.2.0', 'replace');
+  assert.deepStrictEqual(r.moved.map((m) => m.name), ['B']);
+  assert.deepStrictEqual(r.kept, [{ id: '0.1.0', profiles: ['A'], reason: 'the mods of "A" could not be matched: disk full' }]);
+  assert.deepStrictEqual(r.removed, []);
+  assert.deepStrictEqual(l.versions.installedIds().sort(), ['0.1.0', '0.2.0']);
+  assert.strictEqual(l.profiles.get(a.id).version, '0.1.0');
+  assert.deepStrictEqual(folder(l, a.id), [['alpha-1.0.0.bhmod', true]]);
+  assert.strictEqual(l.profiles.get(b.id).version, '0.2.0');
+  assert.deepStrictEqual(folder(l, b.id), [['alpha-2.0.0.bhmod', true]]);
+});
+
+test('a mod file that cannot be downloaded during the update keeps the installation on its version', async () => {
+  const repo = writeRepo({ mods: [
+    { id: 'alpha', name: 'Alpha', version: '1.0.0', gameVersions: '>=0.1.0 <0.2.0' },
+    { id: 'alpha', name: 'Alpha', version: '2.0.0', gameVersions: '>=0.2.0' },
+  ] });
+  const { l, a } = await twoModded(repo);
+  require('fs').rmSync(repo.files['alpha@2.0.0']);
+  const r = await l.applyGameUpdate('0.2.0', 'replace');
+  assert.deepStrictEqual(r.moved, []);
+  assert.deepStrictEqual(r.kept, [{ id: '0.1.0', profiles: ['A', 'B'], reason: 'mods', mods: ['Alpha'] }]);
+  assert.deepStrictEqual(folder(l, a.id), [['alpha-1.0.0.bhmod', true]]);
+});
+
+test('an error that is not about the catalog is not taken for an unreachable catalog', async () => {
+  const { l } = await twoModded();
+  l.planModMatch = () => Promise.reject(new TypeError('a bug'));
+  await assert.rejects(l.checkGameUpdate(), /a bug/);
+});

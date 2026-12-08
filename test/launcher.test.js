@@ -286,3 +286,33 @@ test('play anyway leaves out mods that need a left-out mod', async () => {
   const loaded = JSON.parse(fs.readFileSync(path.join(gameDir, '.launcher', 'mods.json'), 'utf8')).mods.map((m) => m.id);
   assert.deepStrictEqual(loaded, ['fine']);
 });
+
+test('play anyway keeps a mod that only optionally needs a left-out mod', async () => {
+  const l = newLauncher();
+  const profile = l.profiles.create({ name: 'Broken', version: '0.1.0', env: { SAMPLE_GAME_SECONDS: '0' } });
+  const gameDir = l.gameDir(profile.id);
+  writeMod(path.join(gameDir, 'mods'), { id: 'mod_a', gameVersions: '>=9.0.0' });
+  writeMod(path.join(gameDir, 'mods'), { id: 'mod_b', optionalDependencies: { mod_a: '*' } });
+  const run = await l.launch(profile.id, { ignoreModErrors: true });
+  await waitForExit(l, run.runId);
+  const loaded = JSON.parse(fs.readFileSync(path.join(gameDir, '.launcher', 'mods.json'), 'utf8')).mods.map((m) => m.id);
+  assert.deepStrictEqual(loaded, ['mod_b']);
+});
+
+test('launch reaches the catalog only for mods, and at most once in 10 minutes when it is unreachable', async () => {
+  const l = newLauncher(path.join(tmpDir(), 'gone', 'index.json'));
+  let refreshes = 0;
+  const refresh = l.catalog.refresh.bind(l.catalog);
+  l.catalog.refresh = (...a) => { refreshes++; return refresh(...a); };
+  // No mods, version changed since last launch: nothing to match, the version is recorded.
+  const plain = l.profiles.create({ name: 'Plain', version: '0.2.0', env: { SAMPLE_GAME_SECONDS: '0' } });
+  updateModState(l.gameDir(plain.id), (s) => { s.lastLaunchedVersion = '0.1.0'; });
+  await waitForExit(l, (await l.launch(plain.id)).runId);
+  assert.deepStrictEqual([refreshes, lastLaunched(l, plain.id)], [0, '0.2.0']);
+  // With mods and the catalog unreachable: launches go on, the version is not recorded, one fetch.
+  const modded = l.profiles.create({ name: 'Modded', version: '0.2.0', env: { SAMPLE_GAME_SECONDS: '0' } });
+  writeMod(path.join(l.gameDir(modded.id), 'mods'), { id: 'fine' });
+  await waitForExit(l, (await l.launch(modded.id)).runId);
+  await waitForExit(l, (await l.launch(modded.id)).runId);
+  assert.deepStrictEqual([refreshes, lastLaunched(l, modded.id)], [1, null]);
+});

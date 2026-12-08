@@ -219,9 +219,11 @@ class Launcher extends EventEmitter {
    * Returns { profileId, versionId, modApi, offline, empty,
    *   changes: [{ id, name, kind: 'mod'|'pack', from, to }], disable: [{ id, name, kind, reason }],
    *   enable: [{ id, name }], untouched: [{ id, name, reason: 'file', kind?: 'pack', text?: line to show }], majorChange }.
+   * options.refresh false: use the catalog as last fetched (see Catalog.get). options.download
+   * false: only work out the plan (applyModMatch downloads before changing anything).
    */
-  planModMatch(profileId, { versionId } = {}) {
-    return modMatch.planModMatch(this, profileId, { versionId });
+  planModMatch(profileId, { versionId, refresh = true, download = true } = {}) {
+    return modMatch.planModMatch(this, profileId, { versionId, refresh, download });
   }
 
   /** Carry out a plan from planModMatch. Returns { changed, disabled, enabled }. */
@@ -252,17 +254,19 @@ class Launcher extends EventEmitter {
   }
 
   /**
-   * planModMatch for game version `versionId`, without reaching the catalog when the
-   * installation has no mods (nothing to match: an empty plan). A failed download counts
-   * as an unreachable catalog: an offline plan with `error`.
+   * planModMatch for game version `versionId` (options as planModMatch), without reaching
+   * the catalog when the installation has no mods (nothing to match: an empty plan). A
+   * catalog file that cannot be had counts as an unreachable catalog: an offline plan
+   * with `error`. Other errors are thrown.
    */
-  async matchPlanFor(profile, versionId, vj) {
+  async matchPlanFor(profile, versionId, vj, options = {}) {
     const modApi = (vj && vj.modApi) || null;
     const empty = { profileId: profile.id, versionId, modApi, offline: false, empty: true, changes: [], disable: [], enable: [], untouched: [], majorChange: false };
     if (!this.mods.list(this.profiles.gameDirFor(profile)).length) return empty;
     try {
-      return await this.planModMatch(profile.id, { versionId });
+      return await this.planModMatch(profile.id, { ...options, versionId });
     } catch (err) {
+      if (err.code !== 'CATALOG_FILE') throw err;
       return { ...empty, offline: true, error: err.message };
     }
   }
@@ -272,7 +276,9 @@ class Launcher extends EventEmitter {
   /**
    * Is there a new game version the player should be asked about? Returns null, or
    * { versionId, type, releaseTime, changelog, replace } where `replace` is what
-   * "install and replace" would do (see replacePlan).
+   * "install and replace" would do (see replacePlan). `replace` is null unless the
+   * player will be asked (gameUpdates 'ask', or force): with 'keep' or 'replace' the
+   * update is installed without asking and applyGameUpdate works it out itself.
    *
    * Only releases are offered: snapshots, betas and alphas are never asked about
    * (players install those from Versions). Asks when the latest release isn't
@@ -301,7 +307,7 @@ class Launcher extends EventEmitter {
       type: candidate.type,
       releaseTime: candidate.releaseTime || null,
       changelog: (vj && vj.changelog) || '',
-      replace: await this.replacePlan(candidate.id, vj),
+      replace: settings.gameUpdates === 'ask' || force ? await this.replacePlan(candidate.id, vj) : null,
     };
   }
 
@@ -320,9 +326,10 @@ class Launcher extends EventEmitter {
    *           installations named would have the enabled mods named in `mods` left off on
    *           newId (they stay on it), see modsLeftOff; 'running' when it is running
    * Installations that follow "latest release/snapshot" switch by themselves (the launch
-   * matches their mods). Downloads the files the plans need; changes nothing else.
+   * matches their mods). Fetches the catalog once (when an installation has mods) and
+   * downloads no mod files unless options.download; changes nothing else.
    */
-  async replacePlan(newId, newVj = null) {
+  async replacePlan(newId, newVj = null, { download = false } = {}) {
     if (!newVj) { try { newVj = await this.versions.versionJson(newId); } catch { newVj = null; } }
     const newEntry = { id: newId, releaseTime: newVj && newVj.releaseTime };
     const older = this.versions.installedIds()
@@ -331,11 +338,14 @@ class Launcher extends EventEmitter {
       .filter((id) => compareVersions(this.versions.installedVersionJson(id) || { id }, newEntry) < 0);
     const running = new Set([...this.running.values()].map((r) => r.versionId));
     const plan = { remove: [], move: [], keep: [] };
+    const olderSet = new Set(older);
+    const hasMods = (p) => this.mods.list(this.profiles.gameDirFor(p)).length > 0;
+    if (this.profiles.list().some((p) => olderSet.has(p.version) && hasMods(p))) await this.catalog.get({ refresh: true });
     for (const id of older) {
       const blocked = [];
       const blockingMods = [];
       for (const p of this.profiles.list().filter((x) => x.version === id)) {
-        const match = await this.matchPlanFor(p, newId, newVj);
+        const match = await this.matchPlanFor(p, newId, newVj, { refresh: false, download });
         const leftOff = this.modsLeftOff(p, newId, newVj, match);
         if (!leftOff.length) { plan.move.push({ profileId: p.id, name: p.name, from: id, match }); continue; }
         blocked.push(p.name);
@@ -376,20 +386,30 @@ class Launcher extends EventEmitter {
    * Install a new game version. mode 'keep' leaves older versions installed; 'replace'
    * also carries out replacePlan: moves installations set to an older version over to
    * the new one, matching their mods to it (each `moved` entry carries its plan as `match`),
-   * and uninstalls the older versions. Returns { versionId, removed, moved, kept }.
+   * and uninstalls the older versions. The plans are made (and their files downloaded)
+   * here, right before they are applied. An installation whose mods cannot be matched
+   * stays on its version, which is then kept (in `kept`, with the error as reason).
+   * Returns { versionId, removed, moved, kept }.
    */
   async applyGameUpdate(id, mode = 'keep') {
     if (mode !== 'keep' && mode !== 'replace') throw new Error(`Unknown update mode: ${mode}`);
     const vj = await this.installVersion(id);
     const result = { versionId: id, removed: [], moved: [], kept: [] };
     if (mode === 'replace') {
-      const plan = await this.replacePlan(id, vj);
+      const plan = await this.replacePlan(id, vj, { download: true });
+      const stays = new Set();
       for (const m of plan.move) {
+        try {
+          await this.applyModMatch(m.match); // before the version changes, so a failure leaves it as it was
+        } catch (err) {
+          stays.add(m.from);
+          result.kept.push({ id: m.from, profiles: [m.name], reason: `the mods of "${m.name}" could not be matched: ${err.message}` });
+          continue;
+        }
         this.profiles.update(m.profileId, { version: id });
-        await this.applyModMatch(m.match);
         result.moved.push(m);
       }
-      for (const old of plan.remove) {
+      for (const old of plan.remove.filter((v) => !stays.has(v))) {
         try {
           this.uninstallVersion(old);
           result.removed.push(old);
@@ -583,7 +603,9 @@ class Launcher extends EventEmitter {
       const changed = last === null ? this.mods.list(gameDir).length > 0 : last !== versionId;
       recordVersion = true;
       if (changed && matchMods !== 'skip') {
-        const plan = await this.planModMatch(profileId, { versionId });
+        // The catalog as last fetched (fetched again when over 10 minutes old), so an
+        // unreachable catalog costs at most one try every 10 minutes, not every launch.
+        const plan = await this.matchPlanFor(profile, versionId, versionJson, { refresh: false });
         if (plan.offline) {
           recordVersion = false;
         } else if (!plan.empty) {

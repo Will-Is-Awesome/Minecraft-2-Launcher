@@ -110,11 +110,31 @@ async function modApiOf(launcher, versionId) {
 const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /**
+ * A file from the catalog. A failure (unreachable, wrong checksum) gets
+ * err.code 'CATALOG_FILE', so callers can tell it from a bug.
+ */
+async function catalogFile(launcher, version, kind) {
+  try {
+    return await launcher.catalog.download(version, kind);
+  } catch (cause) {
+    const err = new Error(cause.message, { cause });
+    err.code = 'CATALOG_FILE';
+    throw err;
+  }
+}
+
+/**
  * Work out how to match an installation's mods to a game version (default: the
  * version it runs). Downloads every file the plan needs; changes nothing else.
- * Rejects if a download fails. Returns a Plan (see Launcher.planModMatch).
+ * Rejects if a download fails (err.code 'CATALOG_FILE'). Returns a Plan (see
+ * Launcher.planModMatch).
+ * options.refresh false: use the catalog as last fetched (fetched again only when
+ *   older than Catalog.get's limit) instead of fetching it now.
+ * options.download false: only work out the plan; the mod files are downloaded by
+ *   applyModMatch (still before it changes anything). A newer pack version's file is
+ *   still fetched, since only it says which mod versions the pack holds.
  */
-async function planModMatch(launcher, profileId, { versionId } = {}) {
+async function planModMatch(launcher, profileId, { versionId, refresh = true, download = true } = {}) {
   const profile = launcher.profiles.get(profileId);
   const gameDir = launcher.profiles.gameDirFor(profile);
   if (!versionId) versionId = (await launcher.gameContext(profileId)).versionId;
@@ -122,7 +142,7 @@ async function planModMatch(launcher, profileId, { versionId } = {}) {
   const plan = { profileId, versionId, modApi, offline: false, empty: true, changes: [], disable: [], enable: [], untouched: [], majorChange: false };
   if (!modApi) return plan; // this game version cannot load mods: leave them as they are
 
-  const cat = await launcher.catalog.get({ refresh: true });
+  const cat = await launcher.catalog.get({ refresh });
   if (cat.sources.some((s) => !s.ok)) return { ...plan, offline: true };
 
   const ctx = { gameVersion: versionId, modApi };
@@ -169,8 +189,12 @@ async function planModMatch(launcher, profileId, { versionId } = {}) {
     let blockedBy = null; // name of the first file-installed mod a newer version includes
     for (const v of fitting) {
       if (v.version === pack.version) { chosen = { version: v, read: null }; break; }
-      const read = readPack(await launcher.catalog.download(v, 'modpack'));
-      if (read.errors.length) throw new Error(`${packEntry.name} ${v.version} cannot be installed:\n${read.errors.map((e) => `- ${e}`).join('\n')}`);
+      const read = readPack(await catalogFile(launcher, v, 'modpack'));
+      if (read.errors.length) {
+        const err = new Error(`${packEntry.name} ${v.version} cannot be installed:\n${read.errors.map((e) => `- ${e}`).join('\n')}`);
+        err.code = 'CATALOG_FILE';
+        throw err;
+      }
       const clash = read.mods.find((m) => fromFile.has(m.id));
       if (clash) { blockedBy = blockedBy || fromFile.get(clash.id); continue; }
       chosen = { version: v, read };
@@ -283,9 +307,11 @@ async function planModMatch(launcher, profileId, { versionId } = {}) {
   // A version that is not semver (a hand-edited record) counts as a major change.
   plan.majorChange = plan.changes.some((c) => !semver.valid(c.from) || !semver.valid(c.to) || semver.major(c.from) !== semver.major(c.to));
 
-  // Download everything now, so applying cannot stop half-way on a failed download.
-  for (const c of plan.changes) {
-    if (c.kind === 'mod') await launcher.catalog.download(nodes.get(c.id).candidates[nodes.get(c.id).idx], 'mod');
+  // Download everything now, so the player is not asked about a plan whose files cannot be had.
+  if (download) {
+    for (const c of plan.changes) {
+      if (c.kind === 'mod') await catalogFile(launcher, nodes.get(c.id).candidates[nodes.get(c.id).idx], 'mod');
+    }
   }
   return plan;
 }
@@ -299,8 +325,9 @@ function dependencyReason({ d, range }, { pack }) {
 // ---------- applying ----------
 
 /**
- * Carry out a plan: the pack, then mods, then disables, then enables. Files come
- * from the download cache filled while planning. Returns { changed, disabled, enabled }.
+ * Carry out a plan: the pack, then mods, then disables, then enables. Every file is
+ * fetched first (from the download cache when planning filled it), so a failed
+ * download changes nothing. Returns { changed, disabled, enabled }.
  */
 async function applyModMatch(launcher, plan) {
   const gameDir = launcher.gameDir(plan.profileId);
@@ -313,7 +340,7 @@ async function applyModMatch(launcher, plan) {
     const entry = c.kind === 'pack' ? launcher.catalog.modpack(c.id) : launcher.catalog.mod(c.id);
     const version = entry && entry.versions.find((v) => v.version === c.to);
     if (!version) throw new Error(`${c.name} ${c.to} is no longer in the catalog`);
-    files.push({ change: c, file: await launcher.catalog.download(version, c.kind === 'pack' ? 'modpack' : 'mod') });
+    files.push({ change: c, file: await catalogFile(launcher, version, c.kind === 'pack' ? 'modpack' : 'mod') });
   }
   const find = (id, enabled) => launcher.mods.list(gameDir).find((m) => m.manifest && m.manifest.id === id && (enabled === undefined || m.enabled === enabled));
 

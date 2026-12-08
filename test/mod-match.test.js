@@ -419,3 +419,29 @@ test('a failed pack download changes nothing', async () => {
   await assert.rejects(l.planModMatch(id, { versionId: '2.5.0' }));
   assert.deepStrictEqual(snapshot(gameDir), before);
 });
+
+test('a plan made without downloads applies, and a failed download when applying changes nothing', async () => {
+  const BETA = [
+    { id: 'beta', name: 'Beta', version: '1.0.0', gameVersions: '>=2.3.0' },
+    { id: 'beta', name: 'Beta', version: '2.0.0', gameVersions: '>=2.5.0' },
+  ];
+  const { l, id, repo, gameDir } = await setup({ mods: [...ALPHA, ...BETA] });
+  await l.installCatalogMod(id, 'alpha');
+  await l.installCatalogMod(id, 'beta');
+  let downloads = 0;
+  const download = l.catalog.download.bind(l.catalog);
+  l.catalog.download = (...a) => { downloads++; return download(...a); };
+
+  const plan = await l.planModMatch(id, { versionId: '2.5.0', download: false });
+  assert.strictEqual(downloads, 0);
+  assert.deepStrictEqual(plan.changes.map((c) => `${c.id} ${c.to}`), ['alpha 2.0.0', 'beta 2.0.0']);
+  fs.rmSync(repo.files['beta@2.0.0']);
+  const before = snapshot(gameDir);
+  await assert.rejects(l.applyModMatch(plan), (err) => err.code === 'CATALOG_FILE');
+  assert.deepStrictEqual(snapshot(gameDir), before);
+
+  const { l: l2, id: id2 } = await setup({ mods: ALPHA });
+  await l2.installCatalogMod(id2, 'alpha');
+  await l2.applyModMatch(await l2.planModMatch(id2, { versionId: '2.5.0', download: false }));
+  assert.deepStrictEqual(folder(l2, id2), [['alpha-2.0.0.bhmod', true]]);
+});
