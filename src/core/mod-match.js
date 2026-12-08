@@ -135,6 +135,7 @@ async function planModMatch(launcher, profileId, { versionId } = {}) {
   // One node per installed mod id: the version it will have and whether it will be off.
   //   kind 'catalog': swapped by this plan; 'fixed': its version is given (file, pack, not in the catalog).
   const nodes = new Map();
+  const fromFile = new Map(); // id -> name of mods installed from a file
   for (const m of launcher.mods.list(gameDir)) {
     if (!m.manifest || m.errors.length || nodes.has(m.manifest.id)) continue;
     const id = m.manifest.id;
@@ -143,7 +144,10 @@ async function planModMatch(launcher, profileId, { versionId } = {}) {
     const node = { id, name: m.manifest.name, installed: m.manifest.version, version: m.manifest.version, enabled: m.enabled,
       autoOff: !m.enabled && auto.has(id), kind: 'fixed', deps: m.manifest.dependencies || {}, off: false, removed: false };
     node.off = node.autoOff;
-    if (origin === 'file') plan.untouched.push({ id, name: m.manifest.name, reason: 'file' });
+    if (origin === 'file') {
+      plan.untouched.push({ id, name: m.manifest.name, reason: 'file' });
+      fromFile.set(id, m.manifest.name);
+    }
     if (origin === 'catalog' && entry) {
       Object.assign(node, { kind: 'catalog', name: entry.name, candidates: fittingVersions(entry, ctx), idx: 0, off: false });
       if (node.candidates.length) node.version = node.candidates[0].version;
@@ -152,29 +156,50 @@ async function planModMatch(launcher, profileId, { versionId } = {}) {
     nodes.set(id, node);
   }
 
-  // The pack: the newest version that fits, or off with all its mods.
+  // The pack: the newest version that fits and does not include a mod installed from
+  // a file (that would be written over); or off with all its mods when none fits.
   const packEntry = pack && launcher.catalog.modpack(pack.id);
   let packChange = null;
   let packOff = null;
+  const nextPackIds = new Set(packIds);
   if (packEntry) {
     const packNodes = [...nodes.values()].filter((n) => packIds.has(n.id));
-    const best = bestVersion(packEntry, ctx);
-    if (!best) {
+    const fitting = fittingVersions(packEntry, ctx);
+    let chosen = null; // { version, read } ; read is null for the installed version
+    let blockedBy = null; // name of the first file-installed mod a newer version includes
+    for (const v of fitting) {
+      if (v.version === pack.version) { chosen = { version: v, read: null }; break; }
+      const read = readPack(await launcher.catalog.download(v, 'modpack'));
+      if (read.errors.length) throw new Error(`${packEntry.name} ${v.version} cannot be installed:\n${read.errors.map((e) => `- ${e}`).join('\n')}`);
+      const clash = read.mods.find((m) => fromFile.has(m.id));
+      if (clash) { blockedBy = blockedBy || fromFile.get(clash.id); continue; }
+      chosen = { version: v, read };
+      break;
+    }
+    if (!fitting.length) {
       for (const n of packNodes) n.off = true;
       if (packNodes.some((n) => n.enabled)) packOff = { id: pack.id, name: packEntry.name, kind: 'pack', reason: noFit };
+    } else if (!chosen || (blockedBy && !chosen.read)) {
+      // Only versions that would write over a mod from a file: the pack stays exactly as it is.
+      plan.untouched.push({ id: pack.id, name: packEntry.name, reason: 'file', kind: 'pack',
+        text: `${packEntry.name} is left as it is: its new version includes ${blockedBy}, which you installed from a file` });
     } else {
-      if (best.version !== pack.version) {
-        const read = readPack(await launcher.catalog.download(best, 'modpack'));
-        if (read.errors.length) throw new Error(`${packEntry.name} ${best.version} cannot be installed:\n${read.errors.map((e) => `- ${e}`).join('\n')}`);
-        packChange = { id: pack.id, name: packEntry.name, kind: 'pack', from: pack.version, to: best.version };
-        const next = new Map(read.mods.map((m) => [m.id, m]));
+      if (chosen.read) {
+        packChange = { id: pack.id, name: packEntry.name, kind: 'pack', from: pack.version, to: chosen.version.version };
+        const next = new Map(chosen.read.mods.map((m) => [m.id, m]));
         for (const n of packNodes) {
           const m = next.get(n.id);
           if (m) Object.assign(n, { version: m.version, name: m.name, deps: m.manifest.dependencies || {} });
           else Object.assign(n, { off: true, removed: true });
         }
         for (const [id, m] of next) {
-          if (!nodes.has(id)) nodes.set(id, { id, name: m.name, installed: null, version: m.version, enabled: true, autoOff: false, kind: 'fixed', deps: m.manifest.dependencies || {}, off: false, removed: false });
+          nextPackIds.add(id);
+          const n = nodes.get(id);
+          if (!n) nodes.set(id, { id, name: m.name, installed: null, version: m.version, enabled: true, autoOff: false, kind: 'fixed', deps: m.manifest.dependencies || {}, off: false, removed: false });
+          else if (!packIds.has(id)) {
+            // A catalog mod the new pack version includes becomes the pack's: it changes with the pack.
+            Object.assign(n, { kind: 'fixed', version: m.version, name: m.name, deps: m.manifest.dependencies || {}, off: n.autoOff, joinsPack: true });
+          }
         }
       }
       for (const n of packNodes) if (!n.removed) n.off = false; // turned back on below if the launcher had turned it off
@@ -228,6 +253,18 @@ async function planModMatch(launcher, profileId, { versionId } = {}) {
     }
   }
 
+  // 3. A mod held down by mods that are now off goes back up to the newest version whose
+  // dependencies are met and that every kept mod accepts. Nothing else is broken by it.
+  for (let raised = true; raised;) {
+    raised = false;
+    for (const n of catalogNodes) {
+      if (n.off) continue;
+      for (let i = 0; i < n.idx; i++) {
+        if (!unmetDep(n.candidates[i]) && wantedBy(n, n.candidates[i].version)) { move(n, i); raised = true; break; }
+      }
+    }
+  }
+
   // What the player sees.
   if (packChange) plan.changes.push(packChange);
   if (packOff) plan.disable.push(packOff);
@@ -239,11 +276,12 @@ async function planModMatch(launcher, profileId, { versionId } = {}) {
     if (n.version !== n.installed) plan.changes.push({ id: n.id, name: n.name, kind: 'mod', from: n.installed, to: n.version });
   }
   for (const n of [...nodes.values()].sort(byId)) {
-    if (n.autoOff && !n.off && (n.kind === 'catalog' || packIds.has(n.id))) plan.enable.push({ id: n.id, name: n.name });
+    if (n.autoOff && !n.off && (n.kind === 'catalog' || nextPackIds.has(n.id))) plan.enable.push({ id: n.id, name: n.name });
   }
   plan.untouched.sort(byId);
   plan.empty = !plan.changes.length && !plan.disable.length && !plan.enable.length;
-  plan.majorChange = plan.changes.some((c) => semver.major(c.from) !== semver.major(c.to));
+  // A version that is not semver (a hand-edited record) counts as a major change.
+  plan.majorChange = plan.changes.some((c) => !semver.valid(c.from) || !semver.valid(c.to) || semver.major(c.from) !== semver.major(c.to));
 
   // Download everything now, so applying cannot stop half-way on a failed download.
   for (const c of plan.changes) {
@@ -283,6 +321,8 @@ async function applyModMatch(launcher, plan) {
     launcher.modpacks.install(gameDir, file);
     const p = launcher.modpacks.installed(gameDir);
     launcher.profiles.update(plan.profileId, { modpack: { id: p.id, name: p.name, version: p.version } });
+    // The pack's mods are the pack's now, including catalog mods the new version took over.
+    updateModState(gameDir, (st) => { for (const m of p.mods) delete st.origins[m.id]; });
   }
   for (const { change, file } of files.filter((f) => f.change.kind === 'mod')) {
     const prev = find(change.id);
@@ -323,7 +363,7 @@ function describeModMatch(plan) {
     ...plan.changes.map((c) => `${c.name} ${c.from} → ${c.to}`),
     ...plan.disable.map((d) => `${d.name} will be turned off: ${d.reason}`),
     ...plan.enable.map((e) => `${e.name} will be turned back on`),
-    ...plan.untouched.map((u) => `${u.name} was installed from a file and is left as it is`),
+    ...plan.untouched.map((u) => u.text || `${u.name} was installed from a file and is left as it is`),
     ...(plan.majorChange ? [MAJOR_CHANGE_LINE] : []),
   ];
 }

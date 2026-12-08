@@ -218,7 +218,7 @@ class Launcher extends EventEmitter {
    * (default: the version it runs). Downloads the files it needs; changes nothing else.
    * Returns { profileId, versionId, modApi, offline, empty,
    *   changes: [{ id, name, kind: 'mod'|'pack', from, to }], disable: [{ id, name, kind, reason }],
-   *   enable: [{ id, name }], untouched: [{ id, name, reason: 'file' }], majorChange }.
+   *   enable: [{ id, name }], untouched: [{ id, name, reason: 'file', kind?: 'pack', text?: line to show }], majorChange }.
    */
   planModMatch(profileId, { versionId } = {}) {
     return modMatch.planModMatch(this, profileId, { versionId });

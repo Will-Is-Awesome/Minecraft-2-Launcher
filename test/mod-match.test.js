@@ -66,6 +66,7 @@ function writeRepo({ mods = [], packs = [] } = {}) {
     const file = path.join(repo, 'packs', `${p.id}-${p.version}.zip`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     zip.writeZip(file);
+    files[`pack:${p.id}@${p.version}`] = file;
     add('modpacks', p, file, { mods: p.mods.map((m) => ({ id: m.id, version: m.version })) });
   }
   fs.writeFileSync(path.join(repo, 'index.json'), JSON.stringify(index));
@@ -371,4 +372,89 @@ test('records the origin', async () => {
   l.removeMod(id, 'mine-1.0.0.bhmod', true);
   assert.deepStrictEqual(readModState(gameDir).origins, {});
   assert.deepStrictEqual(folder(l, id), []);
+});
+
+// ---------- fix round 1 ----------
+
+const PACK_ADDS_BETA = {
+  mods: [{ id: 'beta', name: 'Beta', version: '1.0.0', gameVersions: '>=2.3.0' }],
+  packs: [
+    { id: 'starter', name: 'Starter', version: '1.0.0', gameVersions: '>=2.3.0', mods: [{ id: 'alpha', name: 'Alpha', version: '1.0.0', gameVersions: '>=2.3.0' }] },
+    { id: 'starter', name: 'Starter', version: '2.0.0', gameVersions: '>=2.5.0', mods: [
+      { id: 'alpha', name: 'Alpha', version: '2.0.0', gameVersions: '>=2.5.0' },
+      { id: 'beta', name: 'Beta', version: '2.0.0', gameVersions: '>=2.5.0' },
+    ] },
+  ],
+};
+
+test('leaves a pack as it is when its new version includes a mod installed from a file', async () => {
+  const { l, id, gameDir } = await setup(PACK_ADDS_BETA);
+  await l.installCatalogModpack('starter', { profileId: id });
+  l.installModFile(id, writeMod(tmpDir(), { id: 'beta', name: 'Beta (fork)', version: '1.5.0', description: 'my fork' }));
+  const before = snapshot(gameDir);
+  const plan = await l.planModMatch(id, { versionId: '2.5.0' });
+  assert.deepStrictEqual(snapshot(gameDir), before);
+  assert.deepStrictEqual([plan.changes, plan.disable, plan.enable, plan.empty], [[], [], [], true]);
+  assert.deepStrictEqual(describeModMatch(plan), [
+    'Beta (fork) was installed from a file and is left as it is',
+    'Starter is left as it is: its new version includes Beta (fork), which you installed from a file',
+  ]);
+  await l.applyModMatch(plan);
+  assert.deepStrictEqual(snapshot(gameDir), before);
+});
+
+test('a catalog mod that a new pack version includes becomes the pack\'s', async () => {
+  const { l, id, gameDir } = await setup(PACK_ADDS_BETA);
+  await l.installCatalogModpack('starter', { profileId: id });
+  await l.installCatalogMod(id, 'beta');
+  const plan = await l.planModMatch(id, { versionId: '2.5.0' });
+  assert.deepStrictEqual([plan.changes, plan.disable, plan.untouched],
+    [[{ id: 'starter', name: 'Starter', kind: 'pack', from: '1.0.0', to: '2.0.0' }], [], []]);
+  await l.applyModMatch(plan);
+  assert.deepStrictEqual(folder(l, id), [['alpha-2.0.0.bhmod', true], ['beta-2.0.0.bhmod', true]]);
+  assert.deepStrictEqual(l.modpacks.installed(gameDir).mods, [{ id: 'alpha', file: 'alpha-2.0.0.bhmod' }, { id: 'beta', file: 'beta-2.0.0.bhmod' }]);
+  assert.deepStrictEqual(readModState(gameDir).origins, {});
+});
+
+test('planning does not throw on a mod or pack record with an invalid version', async () => {
+  const { l, id, gameDir } = await setup(PACK());
+  await l.installCatalogModpack('starter', { profileId: id });
+  writeMod(path.join(gameDir, 'mods'), { id: 'alpha', version: 'banana' }, { fileName: 'broken.bhmod' });
+  const record = l.modpacks.installed(gameDir);
+  fs.writeFileSync(path.join(gameDir, '.launcher', 'modpack.json'), JSON.stringify({ ...record, version: 'one' }));
+  const plan = await l.planModMatch(id, { versionId: '2.5.0' });
+  assert.deepStrictEqual([plan.changes, plan.majorChange], [[{ id: 'starter', name: 'Starter', kind: 'pack', from: 'one', to: '2.0.0' }], true]);
+});
+
+test('moves a dependency back up when the mod that held it down is turned off', async () => {
+  const { l, id } = await setup({ mods: [
+    { id: 'lib', name: 'Lib', version: '1.0.0', gameVersions: '>=2.3.0' },
+    { id: 'lib', name: 'Lib', version: '2.0.0', gameVersions: '>=2.5.0' },
+    { id: 'base', name: 'Base', version: '1.0.0', gameVersions: '>=2.3.0 <2.5.0' },
+    { id: 'app', name: 'App', version: '1.0.0', gameVersions: '>=2.3.0', dependencies: { lib: '^1.0.0', base: '^1.0.0' } },
+  ] });
+  await l.installCatalogMod(id, 'app');
+  const plan = await l.planModMatch(id, { versionId: '2.5.0' });
+  assert.deepStrictEqual(plan.changes, [{ id: 'lib', name: 'Lib', kind: 'mod', from: '1.0.0', to: '2.0.0' }]);
+  assert.deepStrictEqual(plan.disable.map((d) => [d.id, d.reason]), [['app', 'it needs Base, which will be turned off'], ['base', 'no version works with game 2.5.0']]);
+});
+
+test('says which version of a dependency is in the way when no version fits it', async () => {
+  const { l, id } = await setup({ mods: [
+    { id: 'app', name: 'App', version: '1.0.0', gameVersions: '>=2.3.0 <2.5.0' },
+    { id: 'app', name: 'App', version: '2.0.0', gameVersions: '>=2.5.0', dependencies: { lib: '^2.0.0' } },
+  ] });
+  await l.installCatalogMod(id, 'app');
+  l.installModFile(id, writeMod(tmpDir(), { id: 'lib', name: 'Lib', version: '1.0.0' }));
+  const plan = await l.planModMatch(id, { versionId: '2.5.0' });
+  assert.deepStrictEqual(plan.disable, [{ id: 'app', name: 'App', kind: 'mod', reason: 'it needs Lib ^2.0.0, but this installation will have Lib 1.0.0' }]);
+});
+
+test('a failed pack download changes nothing', async () => {
+  const { l, id, repo, gameDir } = await setup(PACK());
+  await l.installCatalogModpack('starter', { profileId: id });
+  fs.rmSync(repo.files['pack:starter@2.0.0']);
+  const before = snapshot(gameDir);
+  await assert.rejects(l.planModMatch(id, { versionId: '2.5.0' }));
+  assert.deepStrictEqual(snapshot(gameDir), before);
 });
