@@ -107,6 +107,21 @@ function choice(title, body, buttons) {
   });
 }
 
+// The lines of a mod-match plan (from the backend), the warning about major versions marked.
+function matchLines(plan, cls = 'match-lines') {
+  return el('ul', { class: cls }, plan.lines.map((line, i) =>
+    el('li', { class: plan.majorChange && i === plan.lines.length - 1 ? 'major' : '' }, line)));
+}
+
+// The one dialog for matching mods to a game version: title, the plan's lines, Cancel and `action`.
+async function confirmModMatch(plan, action) {
+  const pick = await choice(`Mods for game ${plan.versionId}`, [matchLines(plan)], [
+    { label: 'Cancel', value: 'cancel' },
+    { label: action, value: 'ok', kind: 'primary' },
+  ]);
+  return pick === 'ok';
+}
+
 // ---------- navigation ----------
 function showPage(name) {
   $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.page === name));
@@ -227,7 +242,11 @@ async function launchProfile(profileId, opts = {}) {
     if (state.settings.openConsoleOnLaunch) showPage('console');
     else toast('Game starting…');
   } catch (err) {
-    if (err.code === 'MOD_ERRORS') {
+    if (err.code === 'MOD_MATCH' && err.plan) {
+      const go = await confirmModMatch(err.plan, 'Continue');
+      state.launching = false;
+      if (go) return launchProfile(profileId, { ...opts, matchMods: 'apply' });
+    } else if (err.code === 'MOD_ERRORS') {
       const pick = await choice('Mod problems', [
         'Some mods in this installation have problems:',
         el('ul', {}, (err.issues || []).map((i) => el('li', {}, el('b', {}, i.modId), `: ${i.message}`))),
@@ -241,7 +260,8 @@ async function launchProfile(profileId, opts = {}) {
       state.launching = false;
       if (pick === 'mods') { state.modsProfile = profileId; showPage('mods'); }
       if (pick === 'safe') return launchProfile(profileId, { safeMode: true });
-      if (pick === 'force') return launchProfile(profileId, { ignoreModErrors: true });
+      // A matchMods choice made for this launch carries over.
+      if (pick === 'force') return launchProfile(profileId, { ignoreModErrors: true, ...(opts.matchMods ? { matchMods: opts.matchMods } : {}) });
     } else {
       toast(err.message, 'error');
     }
@@ -369,10 +389,32 @@ $('#inst-dialog').addEventListener('close', async () => {
     env,
     modsEnabled: f.modsEnabled.checked,
   };
-  const saved = await safe(() => (editing ? bh.updateProfile(editing.id, input) : bh.createProfile(input)));
-  if (saved) toast(editing ? 'Installation saved' : `Created "${saved.name}"`);
+  if (editing && input.version !== editing.version) {
+    await saveWithNewVersion(editing, input);
+  } else {
+    const saved = await safe(() => (editing ? bh.updateProfile(editing.id, input) : bh.createProfile(input)));
+    if (saved) toast(editing ? 'Installation saved' : `Created "${saved.name}"`);
+  }
   await refreshProfiles();
 });
+
+// The game version changed in the edit dialog: show what happens to the mods first.
+// Cancel keeps the old version (the other changes are saved).
+async function saveWithNewVersion(profile, input) {
+  const plan = await safe(() => bh.planModMatch(profile.id, { version: input.version }));
+  if (!plan) return;
+  if (plan.offline || plan.empty) {
+    // Nothing to match, or the catalog can't be reached (the launch checks again).
+    if (await safe(() => bh.updateProfile(profile.id, input))) toast('Installation saved');
+    return;
+  }
+  const go = await confirmModMatch(plan, 'Save and match mods');
+  const saved = await safe(() => bh.updateProfile(profile.id, { ...input, version: profile.version }));
+  if (!saved) return;
+  if (!go) { toast(`Installation saved; it stays on ${versionLabel(profile.version)}`); return; }
+  const r = await safe(() => bh.updateProfileVersion(profile.id, input.version));
+  if (r) toast(r.match ? `Installation saved; its mods now match game ${plan.versionId}` : 'Installation saved');
+}
 
 // ---------- mods ----------
 function modColor(id) {
@@ -486,6 +528,24 @@ async function renderMods() {
 }
 $('#mods-profile').addEventListener('change', (e) => { state.modsProfile = e.target.value; renderMods(); });
 $('#mods-refresh').addEventListener('click', renderMods);
+$('#mods-match').addEventListener('click', async () => {
+  const profileId = state.modsProfile;
+  if (!profileId) return;
+  const button = $('#mods-match');
+  button.disabled = true;
+  try {
+    const plan = await safe(() => bh.planModMatch(profileId));
+    if (!plan) return;
+    if (plan.offline) { toast('Could not reach the mod catalog.', 'error'); return; }
+    if (plan.empty) { toast('All mods already fit this version.'); return; }
+    if (!(await confirmModMatch(plan, 'Match mods'))) return;
+    if (await safe(() => bh.applyModMatch(plan))) toast(`Mods now match game ${plan.versionId}`);
+    await loadProfiles();
+    if (state.modsProfile === profileId) renderMods();
+  } finally {
+    button.disabled = false;
+  }
+});
 $('#mods-open').addEventListener('click', () => safe(() => bh.openPath('mods', state.modsProfile)));
 $('#mods-add').addEventListener('click', async () => {
   const r = await safe(() => bh.addModFiles(state.modsProfile));
@@ -509,7 +569,7 @@ async function renderModUpdates(profile, pack) {
   box.classList.add('updates');
   const parts = [];
   if (packUpdate) {
-    parts.push(el('span', {}, `${packEntry.name} ${packEntry.best.version} is available`),
+    parts.push(el('span', {}, `${packEntry.name} ${packUpdate.best} is available`),
       el('button', { class: 'btn small primary', onclick: (e) => installPackFromCatalog(packEntry, profile.id, e.currentTarget) }, 'Update pack'));
   }
   if (mods.length) {
@@ -529,7 +589,7 @@ async function renderBrowse({ refresh = false } = {}) {
   const sel = $('#browse-profile');
   if (!state.profiles.some((p) => p.id === state.browse.profile)) state.browse.profile = state.modsProfile || state.selected;
   sel.replaceChildren(...state.profiles.map((p) => el('option', { value: p.id, selected: p.id === state.browse.profile }, p.name)));
-  $('#browse-target').classList.toggle('hidden', state.browse.tab !== 'mods');
+  $('#browse-target-label').textContent = state.browse.tab === 'mods' ? 'Install into' : 'Versions for';
   if (refresh || !state.browse.data || state.browse.data.profileId !== state.browse.profile) {
     if (!state.browse.data) $('#browse-list').replaceChildren(el('div', { class: 'empty' }, 'Loading…'));
     const data = await safe(() => bh.browseCatalog(state.browse.profile, { refresh }));
@@ -569,8 +629,14 @@ function browseModRow(m) {
   else if (m.installed && m.update) {
     actions = [el('span', { class: 'muted small' }, `${m.installed.version} installed`),
       el('button', { class: 'btn small primary', onclick: () => installModFromCatalog(m) }, `Update to ${m.best.version}`)];
+  } else if (m.installed && m.installed.fromPack) {
+    // A pack's mod updates with its pack, never on its own.
+    const packName = d.modpack ? d.modpack.name : 'its pack';
+    actions = [el('span', { class: 'tag ok', title: `Updates with ${packName}` }, `in pack · ${m.installed.version}`)];
+    if (m.best && m.best.version !== m.installed.version) actions.unshift(el('span', { class: 'muted small' }, `updates with ${packName}`));
+    if (!m.installed.enabled) actions.push(el('span', { class: 'tag' }, 'disabled'));
   } else if (m.installed) {
-    actions = [el('span', { class: 'tag ok' }, m.installed.fromPack ? `in pack · ${m.installed.version}` : `installed · ${m.installed.version}`)];
+    actions = [el('span', { class: 'tag ok' }, `installed · ${m.installed.version}`)];
     if (!m.installed.enabled) actions.push(el('span', { class: 'tag' }, 'disabled'));
   } else if (m.best) {
     actions = [el('button', { class: 'btn small primary', title: missing.length ? `Also installs ${missing.join(', ')}` : '', onclick: () => installModFromCatalog(m) },
@@ -588,23 +654,32 @@ function browseModRow(m) {
     el('div', { class: 'row-actions' }, actions));
 }
 
+// A pack row shows the pack version that fits the selected installation (p.best);
+// "Install" makes a new installation, which gets p.forNew.
 function browsePackRow(p) {
+  const d = state.browse.data;
   const busy = state.browse.busy.has(`pack:${p.id}`);
   const actions = [];
   if (busy) actions.push(el('span', { class: 'muted small' }, 'Installing…'));
   else {
     for (const i of p.installedIn) {
       actions.push(i.update
-        ? el('button', { class: 'btn small', onclick: (e) => installPackFromCatalog(p, i.profileId, e.currentTarget) }, `Update "${i.name}" to ${p.best.version}`)
+        ? el('button', { class: 'btn small', onclick: (e) => installPackFromCatalog(p, i.profileId, e.currentTarget) }, `Update "${i.name}" to ${i.best}`)
         : el('span', { class: 'tag ok', title: `Installed in "${i.name}"` }, `in ${i.name}`));
     }
-    if (p.best) actions.push(el('button', { class: 'btn small primary', onclick: (e) => installPackFromCatalog(p, null, e.currentTarget) }, p.installedIn.length ? 'Install again' : 'Install'));
-    else actions.push(el('span', { class: 'tag warn' }, `needs ${needsText(p.needs) || 'a newer game'}`));
+    if (!p.best) {
+      actions.push(el('span', { class: 'tag warn', title: d.context ? `This installation runs game ${d.context.versionId} (mod API ${d.context.modApi || 'none'})` : '' },
+        `needs ${needsText(p.needs) || 'a newer game'}`));
+    }
+    if (p.forNew) {
+      actions.push(el('button', { class: 'btn small primary', title: `Creates a new installation on game ${p.forNew.gameVersion} with ${p.name} ${p.forNew.version}`,
+        onclick: (e) => installPackFromCatalog(p, null, e.currentTarget) }, p.installedIn.length ? 'Install again' : 'Install'));
+    }
   }
   return el('div', { class: 'row-item' },
     el('div', { class: 'mod-icon', style: `background:${modColor(p.id)}` }, p.name[0].toUpperCase()),
     el('div', { class: 'row-main' },
-      el('div', { class: 'row-title' }, p.name, el('span', { class: 'muted small' }, p.latest), el('span', { class: 'tag source', title: p.source.url }, p.source.name)),
+      el('div', { class: 'row-title' }, p.name, el('span', { class: 'muted small' }, p.best ? p.best.version : p.latest), el('span', { class: 'tag source', title: p.source.url }, p.source.name)),
       el('div', { class: 'row-sub wrap' }, [p.description,
         p.best ? `${p.best.mods} mods · plays on game ${p.best.gameVersion}` : null,
         p.best && p.best.size ? fmtBytes(p.best.size) : null,
@@ -952,11 +1027,16 @@ let gameUpdateBusy = false;
 function planList(plan) {
   const items = [];
   if (plan.remove.length) items.push(`Uninstalls ${plan.remove.join(', ')}.`);
-  for (const m of plan.move) items.push(`"${m.name}" moves from ${m.from} to the new version.`);
+  for (const m of plan.move) {
+    // Under each installation that moves, what happens to its mods.
+    const lines = m.match && m.match.offline ? [el('ul', { class: 'update-plan' }, el('li', {}, 'Could not reach the mod catalog.'))]
+      : m.match && m.match.lines && m.match.lines.length ? [matchLines(m.match, 'update-plan')] : [];
+    items.push([`"${m.name}" moves from ${m.from} to the new version.`, ...lines]);
+  }
   for (const k of plan.keep) {
     items.push(k.reason === 'running'
       ? `Keeps ${k.id}: it is running.`
-      : `Keeps ${k.id} for ${k.profiles.map((n) => `"${n}"`).join(', ')}: its mods don't work on the new version.`);
+      : `Keeps ${k.id} for ${k.profiles.map((n) => `"${n}"`).join(', ')}: ${k.mods && k.mods.length ? `${k.mods.join(', ')} would be turned off on the new version` : "its mods don't work on the new version"}.`);
   }
   if (!items.length) items.push('There are no older releases to remove.');
   return el('ul', { class: 'update-plan' }, items.map((t) => el('li', {}, t)));

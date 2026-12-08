@@ -436,8 +436,15 @@ class Launcher extends EventEmitter {
   }
 
   /**
-   * The catalog, annotated for one installation (when profileId is given):
-   * which version would be installed, what is installed, and what can be updated.
+   * The catalog, annotated for one installation (when profileId is given): which version
+   * would be installed, what is installed, and what can be updated.
+   * Mods: `best` fits the installation; `needs` is the game and mod API ranges of that
+   * version (of the newest when none fits); `update` is never set for a mod of the
+   * installation's pack (it updates with its pack).
+   * Modpacks: `best` is the version that fits the selected installation (without one,
+   * what a new installation would get); `forNew` is what a new installation would get;
+   * each `installedIn` entry has `best`, the version fitting that installation, and
+   * `update` when it is newer than the one installed there.
    */
   async browse(profileId = null, { refresh = false } = {}) {
     const cat = await this.catalog.get({ refresh });
@@ -447,6 +454,7 @@ class Launcher extends EventEmitter {
     if (gameDir) for (const m of this.mods.list(gameDir)) if (m.manifest) installed.set(m.manifest.id, m);
     const pack = gameDir ? this.modpacks.installed(gameDir) : null;
     const packMods = new Set(pack ? pack.mods.map((m) => m.id) : []);
+    const ranges = (v) => ({ gameVersions: v.gameVersions, modApi: v.modApi });
     const mods = cat.mods.map((e) => {
       const best = ctx ? bestVersion(e, { gameVersion: ctx.versionId, modApi: ctx.modApi }) : e.versions[0];
       const inst = installed.get(e.id);
@@ -454,25 +462,39 @@ class Launcher extends EventEmitter {
         id: e.id, name: e.name, description: e.description, authors: e.authors, license: e.license, homepage: e.homepage, source: e.source,
         latest: e.versions[0].version,
         best: best ? { version: best.version, dependencies: best.dependencies, optionalDependencies: best.optionalDependencies, size: best.size } : null,
-        needs: { gameVersions: e.versions[0].gameVersions, modApi: e.versions[0].modApi },
+        needs: ranges(best || e.versions[0]),
         installed: inst ? { version: inst.manifest.version, enabled: inst.enabled, fromPack: packMods.has(e.id) } : null,
-        update: Boolean(inst && best && semver.gt(best.version, inst.manifest.version)),
+        update: Boolean(inst && best && !packMods.has(e.id) && semver.gt(best.version, inst.manifest.version)),
       };
     });
     const profiles = this.profiles.list();
+    const contexts = new Map(ctx ? [[profileId, ctx]] : []); // game context per installation, read once
+    const contextOf = async (id) => {
+      if (!contexts.has(id)) contexts.set(id, await this.gameContext(id));
+      return contexts.get(id);
+    };
     const modpacks = [];
     for (const e of cat.modpacks) {
-      const installedIn = profiles
-        .map((p) => ({ p, s: this.modpacks.installed(this.profiles.gameDirFor(p)) }))
-        .filter(({ s }) => s && s.id === e.id)
-        .map(({ p, s }) => ({ profileId: p.id, name: p.name, version: s.version }));
-      const best = await this.bestPackVersion(e);
+      const installedIn = [];
+      for (const p of profiles) {
+        const s = this.modpacks.installed(this.profiles.gameDirFor(p));
+        if (!s || s.id !== e.id) continue;
+        const c = await contextOf(p.id);
+        const fit = bestVersion(e, { gameVersion: c.versionId, modApi: c.modApi });
+        installedIn.push({ profileId: p.id, name: p.name, version: s.version, best: fit ? fit.version : null,
+          update: Boolean(fit && semver.valid(s.version) && semver.gt(fit.version, s.version)) });
+      }
+      const forNew = await this.bestPackVersion(e);
+      const fitHere = ctx ? bestVersion(e, { gameVersion: ctx.versionId, modApi: ctx.modApi }) : null;
+      const best = ctx ? (fitHere ? { version: fitHere, game: ctx } : null) : forNew;
+      const summary = (b) => (b ? { version: b.version.version, mods: b.version.mods.length, size: b.version.size, gameVersion: b.game.versionId } : null);
       modpacks.push({
         id: e.id, name: e.name, description: e.description, authors: e.authors, license: e.license, homepage: e.homepage, source: e.source,
         latest: e.versions[0].version,
-        best: best ? { version: best.version.version, mods: best.version.mods.length, size: best.version.size, gameVersion: best.game.versionId } : null,
-        needs: { gameVersions: e.versions[0].gameVersions, modApi: e.versions[0].modApi },
-        installedIn: installedIn.map((i) => ({ ...i, update: Boolean(best && semver.gt(best.version.version, i.version)) })),
+        best: summary(best),
+        forNew: summary(forNew),
+        needs: ranges(best ? best.version : e.versions[0]),
+        installedIn,
       });
     }
     return { sources: cat.sources, fetchedAt: cat.fetchedAt, context: ctx, modpack: pack ? { id: pack.id, name: pack.name, version: pack.version } : null, mods, modpacks };

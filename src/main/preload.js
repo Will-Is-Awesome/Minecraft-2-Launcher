@@ -8,6 +8,7 @@ const METHODS = [
   'listVersions', 'installVersion', 'cancelInstall', 'uninstallVersion', 'versionDetails',
   'listMods', 'setModEnabled', 'removeMod', 'addModFiles',
   'chooseModpack', 'installModpack', 'removeModpack', 'exportModpack',
+  'planModMatch', 'applyModMatch', 'updateProfileVersion',
   'browseCatalog', 'installCatalogMod', 'updateCatalogMods', 'installCatalogModpack', 'openExternal',
   'launch', 'stopGame', 'runningGames',
   'checkGameUpdate', 'skipGameVersion', 'applyGameUpdate',
@@ -24,6 +25,7 @@ for (const m of METHODS) {
     const err = new Error(r.error.message);
     err.code = r.error.code;
     err.issues = r.error.issues;
+    err.plan = r.error.plan;
     throw err;
   };
 }

@@ -13,6 +13,22 @@ The desktop launcher for **Minecraft 2 "Block Haven"**. Like other modern game l
 - **Update itself**: the launcher checks for a new release when it starts. On Windows, and with the AppImage and the `.deb`, it downloads the new version and installs it on restart. On macOS it opens the download page, because macOS only lets signed apps update themselves.
 - Change **settings**: player name, version source, which version types are shown, what the launcher does after the game starts, and updates.
 
+## Mods follow the game version
+
+When an installation's game version changes, the launcher swaps its catalog mods and its modpack to the newest versions that fit the new version, up or down. This happens when you change the version in **Edit**, when **Install and replace** moves installations to a new release, and at **Play** when an installation runs a version it hasn't run before (for example one set to "latest release"). The **Match mods to this version** button on the Mods page does it on request.
+
+The launcher always shows what will change first, and changes nothing until you agree:
+- A mod or pack with no version for the new game is turned off, never deleted. It is turned back on when a later change finds a version that fits.
+- Mods you turned off yourself stay off (they are still swapped to the fitting version).
+- Mods you added from a file are never swapped or turned off.
+- When a mod or the pack changes major version, it says that blocks and items a mod no longer has will be missing from worlds in that installation.
+- If the mod catalog can't be reached, nothing changes; the usual mod checks run at Play.
+
+Also fixed in 0.7.0:
+- Browse no longer offers "Update to …" for a mod that came with the installation's pack; it updates with its pack.
+- A mod's "needs" text in Browse shows what the version that fits the installation needs, not what the newest version needs.
+- A modpack in Browse shows the version that fits the selected installation (before, a 2.5 installation could be shown 1.0.0 although installing picks 2.0.0), and each installation is offered the update that fits it.
+
 Built with Electron. The backend (`src/core/`) has no Electron dependency and is covered by tests.
 
 ## Download

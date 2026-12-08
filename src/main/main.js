@@ -11,6 +11,7 @@ if (DEV && !process.env.BLOCKHAVEN_HOME) {
 }
 
 const { Launcher } = require('../core/launcher');
+const { describeModMatch } = require('../core/mod-match');
 const pkg = require('../../package.json');
 
 const launcher = new Launcher({ launcherVersion: pkg.version });
@@ -90,13 +91,16 @@ launcher.on('game', (p) => {
   if (p.state === 'exited' && win && win.isMinimized() && launcher.runningGames().length === 0) win.restore();
 });
 
-// Errors cross IPC as plain objects so the renderer keeps code/issues.
+// A mod-match plan with the lines the player sees, so the renderer builds no sentences.
+const withLines = (plan) => (plan ? { ...plan, lines: describeModMatch(plan) } : plan);
+
+// Errors cross IPC as plain objects so the renderer keeps code/issues/plan.
 function handle(name, fn) {
   ipcMain.handle(`bh:${name}`, async (_event, ...args) => {
     try {
       return { ok: true, value: await fn(...args) };
     } catch (err) {
-      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null } };
+      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null, plan: withLines(err.plan) || null } };
     }
   });
 }
@@ -178,6 +182,27 @@ handle('exportModpack', async (profileId, meta = {}) => {
   return { file: path.basename(out.file), mods: out.mods.length };
 });
 
+// Matching an installation's mods to a game version. opts.version: a version setting
+// (an id or 'latest-release'/'latest-snapshot') to plan for instead of the one it runs; an
+// unknown version gives an empty plan. A catalog file that cannot be had counts as an
+// unreachable catalog (an offline plan).
+handle('planModMatch', async (profileId, { version } = {}) => {
+  let versionId;
+  if (version) {
+    if (!launcher.versions.cachedManifest() && launcher.versions.manifestUrl()) await launcher.versions.refresh();
+    versionId = launcher.versions.resolveId(version);
+    if (!versionId) return withLines({ profileId, versionId: null, modApi: null, offline: false, empty: true, changes: [], disable: [], enable: [], untouched: [], majorChange: false });
+  }
+  try {
+    return withLines(await launcher.planModMatch(profileId, { versionId }));
+  } catch (err) {
+    if (err.code !== 'CATALOG_FILE') throw err;
+    return withLines({ profileId, versionId: versionId || null, modApi: null, offline: true, error: err.message, empty: true, changes: [], disable: [], enable: [], untouched: [], majorChange: false });
+  }
+});
+handle('applyModMatch', (plan) => launcher.applyModMatch(plan));
+handle('updateProfileVersion', (profileId, version, opts) => launcher.updateProfileVersion(profileId, version, opts || {}));
+
 handle('browseCatalog', (profileId, opts) => launcher.browse(profileId || null, opts));
 handle('installCatalogMod', (profileId, modId) => launcher.installCatalogMod(profileId, modId));
 handle('updateCatalogMods', (profileId, ids) => launcher.updateCatalogMods(profileId, ids || null));
@@ -200,7 +225,11 @@ handle('launch', async (profileId, opts) => {
 handle('stopGame', (runId) => launcher.stop(runId));
 
 // Game updates (the renderer asks the player what to do).
-handle('checkGameUpdate', (opts) => launcher.checkGameUpdate(opts || {}));
+handle('checkGameUpdate', async (opts) => {
+  const u = await launcher.checkGameUpdate(opts || {});
+  if (u && u.replace) u.replace.move = u.replace.move.map((m) => ({ ...m, match: withLines(m.match) }));
+  return u;
+});
 handle('skipGameVersion', (id) => launcher.skipGameVersion(id));
 handle('applyGameUpdate', (id, mode) => launcher.applyGameUpdate(id, mode));
 

@@ -198,6 +198,9 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .icon-picker .block { width: 30px; height: 30px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 #choice-body ul { padding-left: 18px; }
+.match-lines { margin: 6px 0 0; font-size: 14px; }
+.match-lines li { margin: 4px 0; }
+.match-lines li.major, .update-plan li.major { color: var(--warn); }
 
 /* Toasts */
 .toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 10; }

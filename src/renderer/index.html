@@ -96,6 +96,7 @@
           <select id="mods-profile" aria-label="Installation"></select>
           <div class="grow"></div>
           <button class="btn" id="mods-refresh">Refresh</button>
+          <button class="btn" id="mods-match">Match mods to this version</button>
           <button class="btn" id="mods-open">Open mods folder</button>
           <button class="btn" id="mods-export">Export as modpack</button>
           <button class="btn primary" id="mods-add">+ Add mods</button>
@@ -117,7 +118,7 @@
           </div>
           <div class="grow"></div>
           <input type="search" id="browse-search" placeholder="Search">
-          <label class="browse-target" id="browse-target">Install into <select id="browse-profile" aria-label="Install into"></select></label>
+          <label class="browse-target" id="browse-target"><span id="browse-target-label">Install into</span> <select id="browse-profile" aria-label="Install into"></select></label>
           <button class="btn" id="browse-refresh">Refresh</button>
         </header>
         <div class="banner hidden" id="browse-banner"></div>
