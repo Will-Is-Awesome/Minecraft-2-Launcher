@@ -1,0 +1,334 @@
+'use strict';
+// Matching an installation's mods to its game version.
+//
+// When an installation's game version changes, its catalog pack and catalog mods
+// are swapped to the newest versions that fit that game version and mod API, up or
+// down. It always happens in two steps:
+//   planModMatch  works out what would change and downloads the files. Nothing in
+//                 the installation changes.
+//   applyModMatch carries a plan out once the player has agreed.
+// A catalog mod or pack with no version that fits is disabled, never deleted. A mod
+// installed from a file is never swapped or disabled.
+//
+// Where each mod came from, and which mods the launcher itself disabled, is kept in
+// <gameDir>/.launcher/mod-state.json:
+//   { "origins": { "<modId>": "catalog" | "file" }, "autoDisabled": ["<modId>"],
+//     "lastLaunchedVersion": "<game version id>" | null }
+// (Not .launcher/mods.json: that is the load order the launcher writes for the game
+// at every launch.)
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const semver = require('semver');
+const { bestVersion } = require('./catalog');
+const { readPack } = require('./modpacks');
+const { readJson, writeJson } = require('./store');
+
+const SEMVER_OPTS = { includePrerelease: true };
+const MAJOR_CHANGE_LINE = 'Blocks and items a mod no longer has will be missing from worlds in this installation.';
+const MOD_STATE_FILE = (gameDir) => path.join(gameDir, '.launcher', 'mod-state.json');
+
+// ---------- the state file ----------
+
+/** The installation's mod state; a missing or broken file means empty values. */
+function readModState(gameDir) {
+  const s = readJson(MOD_STATE_FILE(gameDir), null) || {};
+  const origins = {};
+  if (s.origins && typeof s.origins === 'object' && !Array.isArray(s.origins)) {
+    for (const [id, o] of Object.entries(s.origins)) if (o === 'catalog' || o === 'file') origins[id] = o;
+  }
+  return {
+    origins,
+    autoDisabled: Array.isArray(s.autoDisabled) ? s.autoDisabled.filter((id) => typeof id === 'string') : [],
+    lastLaunchedVersion: typeof s.lastLaunchedVersion === 'string' ? s.lastLaunchedVersion : null,
+  };
+}
+
+/** Change the mod state: `change(state)` edits it in place. Returns the saved state. */
+function updateModState(gameDir, change) {
+  const s = readModState(gameDir);
+  change(s);
+  s.autoDisabled = [...new Set(s.autoDisabled)].sort();
+  writeJson(MOD_STATE_FILE(gameDir), s);
+  return s;
+}
+
+function recordOrigin(gameDir, id, origin) {
+  updateModState(gameDir, (s) => { s.origins[id] = origin; });
+}
+
+/** Forget everything recorded about a mod (it was removed). */
+function forgetMod(gameDir, id) {
+  updateModState(gameDir, (s) => {
+    delete s.origins[id];
+    s.autoDisabled = s.autoDisabled.filter((x) => x !== id);
+  });
+}
+
+// ---------- where a mod came from ----------
+
+function fileSha256(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+/**
+ * 'pack' | 'catalog' | 'file'. A mod listed in the installation's pack record is the
+ * pack's; else its recorded origin; else the catalog's only when its file is
+ * byte-for-byte a published version of that id; else it was installed from a file.
+ * ctx: { packIds: Set, origins: {}, catalogEntry: catalog entry of the mod's id or null }.
+ */
+function originOf(mod, { packIds = new Set(), origins = {}, catalogEntry = null } = {}) {
+  const id = mod.manifest && mod.manifest.id;
+  if (!id) return 'file';
+  if (packIds.has(id)) return 'pack';
+  if (origins[id] === 'catalog' || origins[id] === 'file') return origins[id];
+  if (catalogEntry && mod.kind === 'archive') {
+    const sha = fileSha256(mod.path);
+    if (catalogEntry.versions.some((v) => v.sha256 === sha)) return 'catalog';
+  }
+  return 'file';
+}
+
+// ---------- planning ----------
+
+/** Versions of a catalog entry that fit the game, in the order bestVersion prefers them. */
+function fittingVersions(entry, ctx) {
+  const fits = entry.versions.filter((v) => bestVersion({ versions: [v] }, ctx));
+  return [...fits.filter((v) => !semver.prerelease(v.version)), ...fits.filter((v) => semver.prerelease(v.version))];
+}
+
+async function modApiOf(launcher, versionId) {
+  if (!versionId) return null;
+  try {
+    const vj = launcher.versions.installedVersionJson(versionId) || await launcher.versions.versionJson(versionId);
+    return (vj && vj.modApi) || null;
+  } catch {
+    return null;
+  }
+}
+
+const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/**
+ * Work out how to match an installation's mods to a game version (default: the
+ * version it runs). Downloads every file the plan needs; changes nothing else.
+ * Rejects if a download fails. Returns a Plan (see Launcher.planModMatch).
+ */
+async function planModMatch(launcher, profileId, { versionId } = {}) {
+  const profile = launcher.profiles.get(profileId);
+  const gameDir = launcher.profiles.gameDirFor(profile);
+  if (!versionId) versionId = (await launcher.gameContext(profileId)).versionId;
+  const modApi = await modApiOf(launcher, versionId);
+  const plan = { profileId, versionId, modApi, offline: false, empty: true, changes: [], disable: [], enable: [], untouched: [], majorChange: false };
+  if (!modApi) return plan; // this game version cannot load mods: leave them as they are
+
+  const cat = await launcher.catalog.get({ refresh: true });
+  if (cat.sources.some((s) => !s.ok)) return { ...plan, offline: true };
+
+  const ctx = { gameVersion: versionId, modApi };
+  const noFit = `no version works with game ${versionId}`;
+  const state = readModState(gameDir);
+  const auto = new Set(state.autoDisabled);
+  const pack = launcher.modpacks.installed(gameDir);
+  const packIds = new Set(pack ? pack.mods.map((m) => m.id) : []);
+
+  // One node per installed mod id: the version it will have and whether it will be off.
+  //   kind 'catalog': swapped by this plan; 'fixed': its version is given (file, pack, not in the catalog).
+  const nodes = new Map();
+  for (const m of launcher.mods.list(gameDir)) {
+    if (!m.manifest || m.errors.length || nodes.has(m.manifest.id)) continue;
+    const id = m.manifest.id;
+    const entry = launcher.catalog.mod(id);
+    const origin = originOf(m, { packIds, origins: state.origins, catalogEntry: entry });
+    const node = { id, name: m.manifest.name, installed: m.manifest.version, version: m.manifest.version, enabled: m.enabled,
+      autoOff: !m.enabled && auto.has(id), kind: 'fixed', deps: m.manifest.dependencies || {}, off: false, removed: false };
+    node.off = node.autoOff;
+    if (origin === 'file') plan.untouched.push({ id, name: m.manifest.name, reason: 'file' });
+    if (origin === 'catalog' && entry) {
+      Object.assign(node, { kind: 'catalog', name: entry.name, candidates: fittingVersions(entry, ctx), idx: 0, off: false });
+      if (node.candidates.length) node.version = node.candidates[0].version;
+      else Object.assign(node, { off: true, reason: noFit });
+    }
+    nodes.set(id, node);
+  }
+
+  // The pack: the newest version that fits, or off with all its mods.
+  const packEntry = pack && launcher.catalog.modpack(pack.id);
+  let packChange = null;
+  let packOff = null;
+  if (packEntry) {
+    const packNodes = [...nodes.values()].filter((n) => packIds.has(n.id));
+    const best = bestVersion(packEntry, ctx);
+    if (!best) {
+      for (const n of packNodes) n.off = true;
+      if (packNodes.some((n) => n.enabled)) packOff = { id: pack.id, name: packEntry.name, kind: 'pack', reason: noFit };
+    } else {
+      if (best.version !== pack.version) {
+        const read = readPack(await launcher.catalog.download(best, 'modpack'));
+        if (read.errors.length) throw new Error(`${packEntry.name} ${best.version} cannot be installed:\n${read.errors.map((e) => `- ${e}`).join('\n')}`);
+        packChange = { id: pack.id, name: packEntry.name, kind: 'pack', from: pack.version, to: best.version };
+        const next = new Map(read.mods.map((m) => [m.id, m]));
+        for (const n of packNodes) {
+          const m = next.get(n.id);
+          if (m) Object.assign(n, { version: m.version, name: m.name, deps: m.manifest.dependencies || {} });
+          else Object.assign(n, { off: true, removed: true });
+        }
+        for (const [id, m] of next) {
+          if (!nodes.has(id)) nodes.set(id, { id, name: m.name, installed: null, version: m.version, enabled: true, autoOff: false, kind: 'fixed', deps: m.manifest.dependencies || {}, off: false, removed: false });
+        }
+      }
+      for (const n of packNodes) if (!n.removed) n.off = false; // turned back on below if the launcher had turned it off
+    }
+  }
+
+  // Catalog mods: the newest fitting version whose dependencies are met by the others,
+  // preferring versions inside the ranges other kept mods ask for. Versions only move
+  // down and mods only turn off, so this ends.
+  const catalogNodes = [...nodes.values()].filter((n) => n.kind === 'catalog').sort(byId);
+  const unmetDep = (version) => {
+    for (const [dep, range] of Object.entries(version.dependencies || {})) {
+      const d = nodes.get(dep);
+      if (!d) continue; // never installed: the usual mod check reports it
+      if (d.off || !semver.satisfies(d.version, range, SEMVER_OPTS)) return { d, range };
+    }
+    return null;
+  };
+  const depsOf = (x) => (x.kind === 'catalog' ? x.candidates[x.idx].dependencies || {} : x.deps);
+  const wantedBy = (n, version) => [...nodes.values()]
+    .filter((x) => x !== n && !x.off)
+    .every((x) => {
+      const range = depsOf(x)[n.id];
+      return !range || semver.satisfies(version, range, SEMVER_OPTS);
+    });
+  const move = (n, i) => { n.idx = i; n.version = n.candidates[i].version; };
+  let changed = true;
+  while (changed) {
+    changed = false;
+    // 1. A mod steps down to a version the mods that need it accept, if one works.
+    for (const n of catalogNodes) {
+      if (n.off || wantedBy(n, n.version)) continue;
+      for (let i = n.idx + 1; i < n.candidates.length; i++) {
+        if (wantedBy(n, n.candidates[i].version) && !unmetDep(n.candidates[i])) { move(n, i); changed = true; break; }
+      }
+    }
+    if (changed) continue;
+    // 2. A mod whose dependencies are not met steps down to a version whose are, or turns off.
+    for (const n of catalogNodes) {
+      if (n.off) continue;
+      const problem = unmetDep(n.candidates[n.idx]);
+      if (!problem) continue;
+      changed = true;
+      let next = -1;
+      for (let i = n.idx + 1; i < n.candidates.length && next < 0; i++) {
+        if (!unmetDep(n.candidates[i]) && wantedBy(n, n.candidates[i].version)) next = i;
+      }
+      for (let i = n.idx + 1; i < n.candidates.length && next < 0; i++) if (!unmetDep(n.candidates[i])) next = i;
+      if (next >= 0) move(n, next);
+      else Object.assign(n, { off: true, reason: dependencyReason(problem, { pack: packChange }) });
+    }
+  }
+
+  // What the player sees.
+  if (packChange) plan.changes.push(packChange);
+  if (packOff) plan.disable.push(packOff);
+  for (const n of catalogNodes) {
+    if (n.off) {
+      if (n.enabled) plan.disable.push({ id: n.id, name: n.name, kind: 'mod', reason: n.reason });
+      continue;
+    }
+    if (n.version !== n.installed) plan.changes.push({ id: n.id, name: n.name, kind: 'mod', from: n.installed, to: n.version });
+  }
+  for (const n of [...nodes.values()].sort(byId)) {
+    if (n.autoOff && !n.off && (n.kind === 'catalog' || packIds.has(n.id))) plan.enable.push({ id: n.id, name: n.name });
+  }
+  plan.untouched.sort(byId);
+  plan.empty = !plan.changes.length && !plan.disable.length && !plan.enable.length;
+  plan.majorChange = plan.changes.some((c) => semver.major(c.from) !== semver.major(c.to));
+
+  // Download everything now, so applying cannot stop half-way on a failed download.
+  for (const c of plan.changes) {
+    if (c.kind === 'mod') await launcher.catalog.download(nodes.get(c.id).candidates[nodes.get(c.id).idx], 'mod');
+  }
+  return plan;
+}
+
+function dependencyReason({ d, range }, { pack }) {
+  if (d.removed) return `it needs ${d.name}, which ${pack.name} ${pack.to} no longer includes`;
+  if (d.off) return `it needs ${d.name}, which ${d.enabled ? 'will be turned off' : 'is turned off'}`;
+  return `it needs ${d.name} ${range}, but this installation will have ${d.name} ${d.version}`;
+}
+
+// ---------- applying ----------
+
+/**
+ * Carry out a plan: the pack, then mods, then disables, then enables. Files come
+ * from the download cache filled while planning. Returns { changed, disabled, enabled }.
+ */
+async function applyModMatch(launcher, plan) {
+  const gameDir = launcher.gameDir(plan.profileId);
+  const result = { changed: plan.changes, disabled: plan.disable, enabled: plan.enable };
+  if (plan.offline || plan.empty) return result;
+
+  await launcher.catalog.get();
+  const files = [];
+  for (const c of plan.changes) {
+    const entry = c.kind === 'pack' ? launcher.catalog.modpack(c.id) : launcher.catalog.mod(c.id);
+    const version = entry && entry.versions.find((v) => v.version === c.to);
+    if (!version) throw new Error(`${c.name} ${c.to} is no longer in the catalog`);
+    files.push({ change: c, file: await launcher.catalog.download(version, c.kind === 'pack' ? 'modpack' : 'mod') });
+  }
+  const find = (id, enabled) => launcher.mods.list(gameDir).find((m) => m.manifest && m.manifest.id === id && (enabled === undefined || m.enabled === enabled));
+
+  for (const { file } of files.filter((f) => f.change.kind === 'pack')) {
+    launcher.modpacks.install(gameDir, file);
+    const p = launcher.modpacks.installed(gameDir);
+    launcher.profiles.update(plan.profileId, { modpack: { id: p.id, name: p.name, version: p.version } });
+  }
+  for (const { change, file } of files.filter((f) => f.change.kind === 'mod')) {
+    const prev = find(change.id);
+    const { file: name } = launcher.mods.install(gameDir, file);
+    if (prev && !prev.enabled) launcher.mods.setEnabled(gameDir, name, false); // a disabled mod stays disabled
+    recordOrigin(gameDir, change.id, 'catalog');
+  }
+  const turnedOff = [];
+  for (const d of plan.disable) {
+    const pack = d.kind === 'pack' ? launcher.modpacks.installed(gameDir) : null;
+    const ids = pack ? pack.mods.map((m) => m.id) : [d.id];
+    for (const id of ids) {
+      const m = find(id, true);
+      if (!m) continue;
+      launcher.mods.setEnabled(gameDir, m.file, false);
+      turnedOff.push(id);
+    }
+  }
+  const turnedOn = [];
+  for (const e of plan.enable) {
+    const m = find(e.id, false);
+    if (!m) continue;
+    launcher.mods.setEnabled(gameDir, m.file, true);
+    turnedOn.push(e.id);
+  }
+  const disabledNow = new Set(launcher.mods.list(gameDir).filter((m) => m.manifest && !m.enabled).map((m) => m.manifest.id));
+  updateModState(gameDir, (s) => {
+    s.autoDisabled = [...s.autoDisabled, ...turnedOff].filter((id) => !turnedOn.includes(id) && disabledNow.has(id));
+  });
+  return result;
+}
+
+// ---------- describing ----------
+
+/** The lines the player sees for a plan, in order. */
+function describeModMatch(plan) {
+  return [
+    ...plan.changes.map((c) => `${c.name} ${c.from} → ${c.to}`),
+    ...plan.disable.map((d) => `${d.name} will be turned off: ${d.reason}`),
+    ...plan.enable.map((e) => `${e.name} will be turned back on`),
+    ...plan.untouched.map((u) => `${u.name} was installed from a file and is left as it is`),
+    ...(plan.majorChange ? [MAJOR_CHANGE_LINE] : []),
+  ];
+}
+
+module.exports = {
+  planModMatch, applyModMatch, describeModMatch, originOf,
+  readModState, updateModState, recordOrigin, forgetMod, MOD_STATE_FILE, MAJOR_CHANGE_LINE,
+};

@@ -126,7 +126,7 @@ handle('versionDetails', (id) => launcher.versions.versionJson(id));
 
 handle('listMods', (profileId) => launcher.modsFor(profileId));
 handle('setModEnabled', (profileId, file, enabled) => launcher.mods.setEnabled(launcher.gameDir(profileId), file, enabled));
-handle('removeMod', (profileId, file, enabled) => launcher.mods.remove(launcher.gameDir(profileId), file, enabled));
+handle('removeMod', (profileId, file, enabled) => launcher.removeMod(profileId, file, enabled));
 handle('addModFiles', async (profileId) => {
   const r = await dialog.showOpenDialog(win, {
     title: 'Add mods',
@@ -136,7 +136,7 @@ handle('addModFiles', async (profileId) => {
   const added = [];
   const failed = [];
   for (const file of r.canceled ? [] : r.filePaths) {
-    try { added.push(launcher.mods.install(launcher.gameDir(profileId), file).manifest.name); } catch (err) { failed.push(`${path.basename(file)}: ${err.message}`); }
+    try { added.push(launcher.installModFile(profileId, file).manifest.name); } catch (err) { failed.push(`${path.basename(file)}: ${err.message}`); }
   }
   return { added, failed };
 });

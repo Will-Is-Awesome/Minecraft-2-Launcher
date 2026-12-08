@@ -18,6 +18,7 @@ const { Mods } = require('./mods');
 const { Modpacks, readPack, packSummary } = require('./modpacks');
 const { Catalog, bestVersion } = require('./catalog');
 const { buildLaunchPlan, startGame } = require('./launch');
+const modMatch = require('./mod-match');
 
 class Launcher extends EventEmitter {
   constructor({ home, launcherVersion = '0.0.0' } = {}) {
@@ -190,6 +191,42 @@ class Launcher extends EventEmitter {
       modApi: vj && vj.modApi && semver.valid(vj.modApi) ? `^${vj.modApi}` : undefined,
       profile: { name: meta.name || profile.name, version: profile.version, icon: profile.icon },
     });
+  }
+
+  /** Add a .bhmod file the player chose; it counts as installed from a file. Returns { file, manifest }. */
+  installModFile(profileId, sourceFile) {
+    const gameDir = this.gameDir(profileId);
+    const r = this.mods.install(gameDir, sourceFile);
+    modMatch.recordOrigin(gameDir, r.manifest.id, 'file');
+    return r;
+  }
+
+  /** Delete a mod from an installation and forget where it came from. */
+  removeMod(profileId, fileName, enabled) {
+    const gameDir = this.gameDir(profileId);
+    const name = path.basename(fileName);
+    const mod = this.mods.list(gameDir).find((m) => m.file === name && m.enabled === Boolean(enabled));
+    this.mods.remove(gameDir, name, enabled);
+    const id = mod && mod.manifest && mod.manifest.id;
+    if (id && !this.mods.list(gameDir).some((m) => m.manifest && m.manifest.id === id)) modMatch.forgetMod(gameDir, id);
+  }
+
+  // ---------- matching mods to the game version ----------
+
+  /**
+   * What matching an installation's catalog mods and pack to a game version would do
+   * (default: the version it runs). Downloads the files it needs; changes nothing else.
+   * Returns { profileId, versionId, modApi, offline, empty,
+   *   changes: [{ id, name, kind: 'mod'|'pack', from, to }], disable: [{ id, name, kind, reason }],
+   *   enable: [{ id, name }], untouched: [{ id, name, reason: 'file' }], majorChange }.
+   */
+  planModMatch(profileId, { versionId } = {}) {
+    return modMatch.planModMatch(this, profileId, { versionId });
+  }
+
+  /** Carry out a plan from planModMatch. Returns { changed, disabled, enabled }. */
+  applyModMatch(plan) {
+    return modMatch.applyModMatch(this, plan);
   }
 
   // ---------- game updates ----------
@@ -417,6 +454,7 @@ class Launcher extends EventEmitter {
       const prev = installed.get(f.id);
       const { file } = this.mods.install(gameDir, f.file);
       if (prev && !prev.enabled) this.mods.setEnabled(gameDir, file, false); // an update keeps a disabled mod disabled
+      modMatch.recordOrigin(gameDir, f.id, 'catalog');
     }
     for (const m of enable) this.mods.setEnabled(gameDir, m.file, true);
     return { installed: files.map(({ id, name, version }) => ({ id, name, version })), enabled: enable.map((m) => m.manifest.id) };
