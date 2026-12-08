@@ -6,13 +6,16 @@ const fs = require('fs');
 const path = require('path');
 const { Launcher } = require('../src/core/launcher');
 const { build } = require('../tools/build-dev-repo');
-const { tmpDir, writeMod } = require('./helpers');
+const { tmpDir, writeMod, writeRepo } = require('./helpers');
+const { readModState, updateModState } = require('../src/core/mod-match');
 
 const manifestPath = build(tmpDir('bh-repo-'));
+const devCatalog = path.join(path.dirname(manifestPath), 'content-index.json');
 
-function newLauncher() {
+// contentSource: the mod catalog (default: the dev repo's, on disk, so no test reaches the network).
+function newLauncher(contentSource = devCatalog) {
   const l = new Launcher({ home: tmpDir(), launcherVersion: '0.1.0' });
-  l.settings.update({ manifestUrl: manifestPath, playerName: 'Tester' });
+  l.settings.update({ manifestUrl: manifestPath, playerName: 'Tester', contentSources: [contentSource] });
   return l;
 }
 
@@ -147,4 +150,139 @@ test('profiles: create, update, duplicate, remove, sanitise', () => {
   l.profiles.select(d.id);
   l.profiles.remove(d.id);
   assert.notStrictEqual(l.profiles.selectedId(), d.id);
+});
+
+// ---------- matching mods when the game version changes ----------
+
+// Alpha 1.0.0 only runs on game 0.1.x; Alpha 2.0.0 on 0.2.0 and later.
+const strictRepo = writeRepo({ mods: [
+  { id: 'alpha', name: 'Alpha', version: '1.0.0', gameVersions: '>=0.1.0 <0.2.0' },
+  { id: 'alpha', name: 'Alpha', version: '2.0.0', gameVersions: '>=0.2.0' },
+] });
+// Alpha 1.0.0 still runs on 0.2.0, but 2.0.0 is the newest that fits it.
+const looseRepo = writeRepo({ mods: [
+  { id: 'alpha', name: 'Alpha', version: '1.0.0', gameVersions: '>=0.1.0' },
+  { id: 'alpha', name: 'Alpha', version: '2.0.0', gameVersions: '>=0.2.0' },
+] });
+const folder = (l, profileId) => l.mods.list(l.gameDir(profileId)).map((m) => [m.file, m.enabled]);
+const lastLaunched = (l, profileId) => readModState(l.gameDir(profileId)).lastLaunchedVersion;
+
+// An installation on game 0.2.0 last launched on 0.1.0, with the catalog's Alpha 1.0.0.
+function movedInstallation(repo, version = '0.2.0') {
+  const l = newLauncher(repo.index);
+  const profile = l.profiles.create({ name: 'Moved', version, env: { SAMPLE_GAME_SECONDS: '0' } });
+  const gameDir = l.gameDir(profile.id);
+  l.mods.install(gameDir, repo.files['alpha@1.0.0']);
+  updateModState(gameDir, (s) => { s.origins.alpha = 'catalog'; s.lastLaunchedVersion = '0.1.0'; });
+  let output = '';
+  l.on('log', (e) => { output += e.text; });
+  return { l, id: profile.id, gameDir, output: () => output };
+}
+
+test('updateProfileVersion swaps mods to the new version', async () => {
+  const l = newLauncher(strictRepo.index);
+  const profile = l.profiles.create({ name: 'Edited', version: '0.1.0' });
+  await l.installCatalogMod(profile.id, 'alpha');
+  assert.deepStrictEqual(folder(l, profile.id), [['alpha-1.0.0.bhmod', true]]);
+  const r = await l.updateProfileVersion(profile.id, '0.2.0');
+  assert.strictEqual(r.profile.version, '0.2.0');
+  assert.strictEqual(l.profiles.get(profile.id).version, '0.2.0');
+  assert.deepStrictEqual(r.match.changed, [{ id: 'alpha', name: 'Alpha', kind: 'mod', from: '1.0.0', to: '2.0.0' }]);
+  assert.deepStrictEqual(folder(l, profile.id), [['alpha-2.0.0.bhmod', true]]);
+
+  // "latest-release" is kept as the setting and matched to the version it resolves to; matchMods false only sets it.
+  const back = await l.updateProfileVersion(profile.id, '0.1.0', { matchMods: false });
+  assert.deepStrictEqual([back.profile.version, back.match], ['0.1.0', null]);
+  assert.deepStrictEqual(folder(l, profile.id), [['alpha-2.0.0.bhmod', true]]);
+  const latest = await l.updateProfileVersion(profile.id, 'latest-release');
+  assert.strictEqual(latest.profile.version, 'latest-release');
+  assert.deepStrictEqual(latest.match.changed, []);
+});
+
+test('launch asks before changing mods when the version changed since last launch', async () => {
+  const { l, id, gameDir } = movedInstallation(strictRepo);
+  const before = folder(l, id);
+  await assert.rejects(l.launch(id), (err) => {
+    assert.strictEqual(err.code, 'MOD_MATCH');
+    assert.strictEqual(err.plan.versionId, '0.2.0');
+    assert.deepStrictEqual(err.plan.changes, [{ id: 'alpha', name: 'Alpha', kind: 'mod', from: '1.0.0', to: '2.0.0' }]);
+    return true;
+  });
+  assert.deepStrictEqual(folder(l, id), before);
+  assert.strictEqual(lastLaunched(l, id), '0.1.0');
+  assert.strictEqual(l.runningGames().length, 0);
+  assert.ok(!fs.existsSync(path.join(gameDir, '.launcher', 'mods.json')), 'the game was not started');
+});
+
+test('launch with matchMods apply swaps then starts and records the version', async () => {
+  const { l, id, output } = movedInstallation(strictRepo);
+  const run = await l.launch(id, { matchMods: 'apply' });
+  assert.strictEqual(await waitForExit(l, run.runId), 0, output());
+  assert.deepStrictEqual(folder(l, id), [['alpha-2.0.0.bhmod', true]]);
+  assert.match(output(), /\+ alpha 2\.0\.0/);
+  assert.strictEqual(lastLaunched(l, id), '0.2.0');
+});
+
+test('launch with matchMods skip starts without changing', async () => {
+  const { l, id, output } = movedInstallation(looseRepo);
+  const run = await l.launch(id, { matchMods: 'skip' });
+  assert.strictEqual(await waitForExit(l, run.runId), 0, output());
+  assert.deepStrictEqual(folder(l, id), [['alpha-1.0.0.bhmod', true]]);
+  assert.match(output(), /\+ alpha 1\.0\.0/);
+  assert.strictEqual(lastLaunched(l, id), '0.2.0');
+});
+
+test('second launch on the same version does not ask', async () => {
+  const { l, id, output } = movedInstallation(looseRepo);
+  await assert.rejects(l.launch(id), (err) => err.code === 'MOD_MATCH');
+  const first = await l.launch(id, { matchMods: 'skip' });
+  await waitForExit(l, first.runId);
+  // The match would still change Alpha, but the version is the one last launched.
+  const second = await l.launch(id);
+  assert.strictEqual(await waitForExit(l, second.runId), 0, output());
+  assert.deepStrictEqual(folder(l, id), [['alpha-1.0.0.bhmod', true]]);
+  // A new installation with mods (never launched) is asked once, then not again.
+  const fresh = l.profiles.create({ name: 'Fresh', version: '0.2.0', env: { SAMPLE_GAME_SECONDS: '0' } });
+  l.mods.install(l.gameDir(fresh.id), looseRepo.files['alpha@1.0.0']);
+  await assert.rejects(l.launch(fresh.id), (err) => err.code === 'MOD_MATCH');
+  const run = await l.launch(fresh.id, { matchMods: 'apply' });
+  await waitForExit(l, run.runId);
+  const again = await l.launch(fresh.id);
+  await waitForExit(l, again.runId);
+  assert.deepStrictEqual(folder(l, fresh.id), [['alpha-2.0.0.bhmod', true]]);
+  // An installation without mods is never asked.
+  const plain = l.profiles.create({ name: 'Plain', version: '0.1.0', env: { SAMPLE_GAME_SECONDS: '0' } });
+  const p = await l.launch(plain.id);
+  await waitForExit(l, p.runId);
+  assert.strictEqual(lastLaunched(l, plain.id), '0.1.0');
+});
+
+test('a latest-release installation asks when the release moved', async () => {
+  const { l, id } = movedInstallation(strictRepo, 'latest-release');
+  await assert.rejects(l.launch(id), (err) => err.code === 'MOD_MATCH' && err.plan.versionId === '0.2.0');
+  assert.strictEqual(lastLaunched(l, id), '0.1.0');
+});
+
+test('offline falls through to the mod-errors check', async () => {
+  const { l, id } = movedInstallation(strictRepo);
+  l.settings.update({ contentSources: [path.join(tmpDir(), 'gone', 'index.json')] });
+  await assert.rejects(l.launch(id), (err) => err.code === 'MOD_ERRORS' && err.issues.some((i) => i.modId === 'alpha'));
+  assert.deepStrictEqual(folder(l, id), [['alpha-1.0.0.bhmod', true]]);
+  assert.strictEqual(lastLaunched(l, id), '0.1.0');
+});
+
+test('play anyway leaves out mods that need a left-out mod', async () => {
+  const l = newLauncher();
+  const profile = l.profiles.create({ name: 'Broken', version: '0.1.0', env: { SAMPLE_GAME_SECONDS: '0' } });
+  const gameDir = l.gameDir(profile.id);
+  const mods = path.join(gameDir, 'mods');
+  writeMod(mods, { id: 'mod_a', gameVersions: '>=9.0.0' });
+  writeMod(mods, { id: 'mod_b', dependencies: { mod_a: '*' } });
+  writeMod(mods, { id: 'mod_c', dependencies: { mod_b: '*' } });
+  writeMod(mods, { id: 'fine' });
+  await assert.rejects(l.launch(profile.id), (err) => err.code === 'MOD_ERRORS');
+  const run = await l.launch(profile.id, { ignoreModErrors: true });
+  await waitForExit(l, run.runId);
+  const loaded = JSON.parse(fs.readFileSync(path.join(gameDir, '.launcher', 'mods.json'), 'utf8')).mods.map((m) => m.id);
+  assert.deepStrictEqual(loaded, ['fine']);
 });

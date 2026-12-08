@@ -4,16 +4,28 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { Launcher } = require('../src/core/launcher');
 const { build } = require('../tools/build-dev-repo');
-const { tmpDir, writeMod } = require('./helpers');
+const path = require('path');
+const { tmpDir, writeMod, writeRepo } = require('./helpers');
 
 // The dev repo: releases 0.1.0 and 0.2.0 (latest), snapshot 0.3.0-snap.1, alpha 0.0.5-alpha.
 const manifestPath = build(tmpDir('bh-repo-'));
+const devCatalog = path.join(path.dirname(manifestPath), 'content-index.json');
 
-function newLauncher() {
+// contentSource: the mod catalog (default: the dev repo's, on disk, so no test reaches the network).
+function newLauncher(contentSource = devCatalog) {
   const l = new Launcher({ home: tmpDir(), launcherVersion: '0.5.1' });
-  l.settings.update({ manifestUrl: manifestPath });
+  l.settings.update({ manifestUrl: manifestPath, contentSources: [contentSource] });
   return l;
 }
+
+// A catalog where Alpha 1.0.0 only runs on game 0.1.x and Alpha 2.0.0 on 0.2.0 and later;
+// Beta only has a version for 0.1.x.
+const swapRepo = writeRepo({ mods: [
+  { id: 'alpha', name: 'Alpha', version: '1.0.0', gameVersions: '>=0.1.0 <0.2.0' },
+  { id: 'alpha', name: 'Alpha', version: '2.0.0', gameVersions: '>=0.2.0' },
+  { id: 'beta', name: 'Beta', version: '1.0.0', gameVersions: '>=0.1.0 <0.2.0' },
+] });
+const folder = (l, profileId) => l.mods.list(l.gameDir(profileId)).map((m) => [m.file, m.enabled]);
 
 test('nothing is offered before any version is installed', async () => {
   assert.strictEqual(await newLauncher().checkGameUpdate(), null);
@@ -84,7 +96,8 @@ test('install and replace: older releases are removed and their installations mo
   l.skipGameVersion('0.2.0');
   const r = await l.applyGameUpdate('0.2.0', 'replace');
   assert.deepStrictEqual(r.removed, ['0.1.0']);
-  assert.deepStrictEqual(r.moved, [{ profileId: pinned.id, name: 'Old', from: '0.1.0' }]);
+  assert.deepStrictEqual(r.moved.map(({ match, ...m }) => m), [{ profileId: pinned.id, name: 'Old', from: '0.1.0' }]);
+  assert.strictEqual(r.moved[0].match.empty, true, 'an installation without mods has nothing to match');
   assert.deepStrictEqual(r.kept, []);
   assert.deepStrictEqual(l.versions.installedIds().sort(), ['0.0.5-alpha', '0.2.0'], 'an alpha installed by hand stays');
   assert.strictEqual(l.profiles.get(pinned.id).version, '0.2.0');
@@ -93,20 +106,73 @@ test('install and replace: older releases are removed and their installations mo
   assert.strictEqual(l.settings.get().skippedGameVersion, '', 'installing a skipped version un-skips it');
 });
 
-test('replace keeps a version whose installation has mods that need it', async () => {
-  const l = newLauncher();
+test('replace keeps a version whose installation has mods that need it when the catalog cannot be reached', async () => {
+  const l = newLauncher(path.join(tmpDir(), 'gone', 'index.json'));
   await l.installVersion('0.1.0');
   const modded = l.profiles.create({ name: 'Modded', version: '0.1.0' });
   const plain = l.profiles.create({ name: 'Plain', version: '0.1.0', modsEnabled: false });
   // Only works on mod API 1.0.x; game 0.2.0 has mod API 1.1.0.
-  writeMod(`${l.gameDir(modded.id)}/mods`, { id: 'old_mod', modApi: '~1.0.0' });
+  writeMod(`${l.gameDir(modded.id)}/mods`, { id: 'old_mod', name: 'Old Mod', modApi: '~1.0.0' });
   const u = await l.checkGameUpdate();
-  assert.deepStrictEqual(u.replace, { remove: [], move: [{ profileId: plain.id, name: 'Plain', from: '0.1.0' }], keep: [{ id: '0.1.0', profiles: ['Modded'], reason: 'mods' }] });
+  assert.deepStrictEqual(u.replace.remove, []);
+  assert.deepStrictEqual(u.replace.move.map(({ match, ...m }) => m), [{ profileId: plain.id, name: 'Plain', from: '0.1.0' }]);
+  assert.deepStrictEqual(u.replace.keep, [{ id: '0.1.0', profiles: ['Modded'], reason: 'mods', mods: ['Old Mod'] }]);
   const r = await l.applyGameUpdate('0.2.0', 'replace');
   assert.deepStrictEqual(r.removed, []);
   assert.deepStrictEqual(l.versions.installedIds().sort(), ['0.1.0', '0.2.0']);
   assert.strictEqual(l.profiles.get(modded.id).version, '0.1.0');
   assert.strictEqual(l.profiles.get(plain.id).version, '0.2.0', 'installations without blocking mods still move');
+});
+
+test('replace moves an installation whose own mod files would not load (the mod check flags them at launch)', async () => {
+  const l = newLauncher();
+  await l.installVersion('0.1.0');
+  const modded = l.profiles.create({ name: 'Modded', version: '0.1.0' });
+  writeMod(`${l.gameDir(modded.id)}/mods`, { id: 'old_mod', modApi: '~1.0.0' });
+  const u = await l.checkGameUpdate();
+  assert.deepStrictEqual(u.replace.keep, []);
+  assert.deepStrictEqual(u.replace.move.map((m) => [m.name, m.match.untouched.map((x) => x.id)]), [['Modded', ['old_mod']]]);
+});
+
+test('replace update moves an installation and swaps its mods instead of holding it back', async () => {
+  const l = newLauncher(swapRepo.index);
+  await l.installVersion('0.1.0');
+  const modded = l.profiles.create({ name: 'Modded', version: '0.1.0' });
+  await l.installCatalogMod(modded.id, 'alpha');
+  assert.deepStrictEqual(folder(l, modded.id), [['alpha-1.0.0.bhmod', true]]);
+  const u = await l.checkGameUpdate();
+  assert.deepStrictEqual(u.replace.remove, ['0.1.0']);
+  assert.deepStrictEqual(u.replace.keep, []);
+  assert.deepStrictEqual(u.replace.move.map(({ match, ...m }) => m), [{ profileId: modded.id, name: 'Modded', from: '0.1.0' }]);
+  assert.deepStrictEqual(u.replace.move[0].match.changes, [{ id: 'alpha', name: 'Alpha', kind: 'mod', from: '1.0.0', to: '2.0.0' }]);
+  assert.deepStrictEqual(folder(l, modded.id), [['alpha-1.0.0.bhmod', true]], 'asking changes nothing');
+
+  const r = await l.applyGameUpdate('0.2.0', 'replace');
+  assert.deepStrictEqual(r.removed, ['0.1.0']);
+  assert.deepStrictEqual(r.moved.map((m) => [m.name, m.match.changes.map((c) => `${c.id} ${c.from}->${c.to}`)]), [['Modded', ['alpha 1.0.0->2.0.0']]]);
+  assert.strictEqual(l.profiles.get(modded.id).version, '0.2.0');
+  assert.deepStrictEqual(folder(l, modded.id), [['alpha-2.0.0.bhmod', true]]);
+});
+
+test('holds back an installation whose enabled mod would be turned off, and names the mod', async () => {
+  const l = newLauncher(swapRepo.index);
+  await l.installVersion('0.1.0');
+  const modded = l.profiles.create({ name: 'Modded', version: '0.1.0' });
+  await l.installCatalogMod(modded.id, 'alpha');
+  await l.installCatalogMod(modded.id, 'beta');
+  // An installation whose mod with no fitting version is already off by the player moves.
+  const off = l.profiles.create({ name: 'Off', version: '0.1.0' });
+  await l.installCatalogMod(off.id, 'beta');
+  l.mods.setEnabled(l.gameDir(off.id), 'beta-1.0.0.bhmod', false);
+  const u = await l.checkGameUpdate();
+  assert.deepStrictEqual(u.replace.remove, []);
+  assert.deepStrictEqual(u.replace.keep, [{ id: '0.1.0', profiles: ['Modded'], reason: 'mods', mods: ['Beta'] }]);
+  assert.deepStrictEqual(u.replace.move.map((m) => m.name), ['Off']);
+  const r = await l.applyGameUpdate('0.2.0', 'replace');
+  assert.strictEqual(l.profiles.get(modded.id).version, '0.1.0');
+  assert.deepStrictEqual(folder(l, modded.id), [['alpha-1.0.0.bhmod', true], ['beta-1.0.0.bhmod', true]], 'a held-back installation is not changed');
+  assert.deepStrictEqual(r.kept, [{ id: '0.1.0', profiles: ['Modded'], reason: 'mods', mods: ['Beta'] }]);
+  assert.strictEqual(l.profiles.get(off.id).version, '0.2.0');
 });
 
 test('replace keeps a version that is running', async () => {

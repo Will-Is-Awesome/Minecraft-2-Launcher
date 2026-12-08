@@ -229,6 +229,44 @@ class Launcher extends EventEmitter {
     return modMatch.applyModMatch(this, plan);
   }
 
+  /**
+   * Set an installation's game version and match its mods to it (the edit dialog, once
+   * the player agreed to the plan it got from planModMatch(profileId, { versionId })).
+   * `version` may be 'latest-release'/'latest-snapshot': it is kept as the setting and
+   * mods are matched to the version it resolves to. Plans before changing anything, so
+   * a failed download leaves the old version and mods. options.matchMods false only sets
+   * the version. Returns { profile, match } where match is applyModMatch's result, or
+   * null when nothing was matched (matchMods false, catalog unreachable, version unknown).
+   */
+  async updateProfileVersion(profileId, version, { matchMods = true } = {}) {
+    this.profiles.get(profileId);
+    let plan = null;
+    if (matchMods) {
+      if (!this.versions.cachedManifest() && this.versions.manifestUrl()) await this.versions.refresh();
+      const versionId = this.versions.resolveId(version);
+      if (versionId) plan = await this.planModMatch(profileId, { versionId });
+    }
+    const profile = this.profiles.update(profileId, { version });
+    const match = plan && !plan.offline ? await this.applyModMatch(plan) : null;
+    return { profile, match };
+  }
+
+  /**
+   * planModMatch for game version `versionId`, without reaching the catalog when the
+   * installation has no mods (nothing to match: an empty plan). A failed download counts
+   * as an unreachable catalog: an offline plan with `error`.
+   */
+  async matchPlanFor(profile, versionId, vj) {
+    const modApi = (vj && vj.modApi) || null;
+    const empty = { profileId: profile.id, versionId, modApi, offline: false, empty: true, changes: [], disable: [], enable: [], untouched: [], majorChange: false };
+    if (!this.mods.list(this.profiles.gameDirFor(profile)).length) return empty;
+    try {
+      return await this.planModMatch(profile.id, { versionId });
+    } catch (err) {
+      return { ...empty, offline: true, error: err.message };
+    }
+  }
+
   // ---------- game updates ----------
 
   /**
@@ -276,11 +314,13 @@ class Launcher extends EventEmitter {
    * What replacing older releases with `newId` would do. Only releases are replaced:
    * snapshots, betas and alphas the player installed stay, with their installations.
    *   remove: [id]                          older installed versions to uninstall
-   *   move:   [{ profileId, name, from }]   installations set to an older version, moved to newId
-   *   keep:   [{ id, profiles: [name], reason }]  older versions kept, because the installations
-   *           named have mods that don't load on newId ('mods'; they stay on it), or because
-   *           it is running ('running')
-   * Installations that follow "latest release/snapshot" switch by themselves.
+   *   move:   [{ profileId, name, from, match }]  installations set to an older version, moved
+   *           to newId; match is the plan (see planModMatch) for their mods on newId
+   *   keep:   [{ id, profiles: [name], reason, mods? }]  older versions kept: 'mods' when the
+   *           installations named would have the enabled mods named in `mods` left off on
+   *           newId (they stay on it), see modsLeftOff; 'running' when it is running
+   * Installations that follow "latest release/snapshot" switch by themselves (the launch
+   * matches their mods). Downloads the files the plans need; changes nothing else.
    */
   async replacePlan(newId, newVj = null) {
     if (!newVj) { try { newVj = await this.versions.versionJson(newId); } catch { newVj = null; } }
@@ -292,31 +332,51 @@ class Launcher extends EventEmitter {
     const running = new Set([...this.running.values()].map((r) => r.versionId));
     const plan = { remove: [], move: [], keep: [] };
     for (const id of older) {
-      const pinned = this.profiles.list().filter((p) => p.version === id);
-      // Every installation moves, unless its mods don't load on the new version.
-      const blocked = pinned.filter((p) => !this.modsWorkOn(p, newId, newVj));
-      for (const p of pinned) if (!blocked.includes(p)) plan.move.push({ profileId: p.id, name: p.name, from: id });
-      if (blocked.length) plan.keep.push({ id, profiles: blocked.map((p) => p.name), reason: 'mods' });
+      const blocked = [];
+      const blockingMods = [];
+      for (const p of this.profiles.list().filter((x) => x.version === id)) {
+        const match = await this.matchPlanFor(p, newId, newVj);
+        const leftOff = this.modsLeftOff(p, newId, newVj, match);
+        if (!leftOff.length) { plan.move.push({ profileId: p.id, name: p.name, from: id, match }); continue; }
+        blocked.push(p.name);
+        for (const n of leftOff) if (!blockingMods.includes(n)) blockingMods.push(n);
+      }
+      if (blocked.length) plan.keep.push({ id, profiles: blocked, reason: 'mods', mods: blockingMods });
       else if (running.has(id)) plan.keep.push({ id, profiles: [], reason: 'running' });
       else plan.remove.push(id);
     }
     return plan;
   }
 
-  /** Would this installation's enabled mods load on game version `versionId`? */
-  modsWorkOn(profile, versionId, vj) {
-    if (!profile.modsEnabled) return true;
-    const mods = this.mods.list(this.profiles.gameDirFor(profile)).filter((m) => m.enabled);
-    if (!mods.length) return true;
-    if (!vj || !vj.modApi) return false; // the new version can't load mods at all
-    const { issues } = this.mods.resolve(mods, { gameVersion: versionId, modApi: vj.modApi });
-    return !issues.some((i) => i.severity === 'error');
+  /**
+   * Names of the enabled mods that moving this installation to game version `versionId`
+   * would leave off: those its match plan turns off or, when the catalog cannot be
+   * reached (offline plan), those that don't load there. None while its mods are switched off.
+   */
+  modsLeftOff(profile, versionId, vj, match) {
+    if (!profile.modsEnabled) return [];
+    const gameDir = this.profiles.gameDirFor(profile);
+    const enabled = this.mods.list(gameDir).filter((m) => m.enabled);
+    const nameOf = (m) => (m.manifest && m.manifest.name) || m.file;
+    if (!enabled.length) return [];
+    if (match.offline) {
+      if (!vj || !vj.modApi) return enabled.map(nameOf); // the new version can't load mods at all
+      const { issues } = this.mods.resolve(enabled, { gameVersion: versionId, modApi: vj.modApi });
+      const bad = new Set(issues.filter((i) => i.severity === 'error').map((i) => i.modId));
+      return enabled.filter((m) => bad.has(m.manifest ? m.manifest.id : m.file)).map(nameOf);
+    }
+    const on = new Set(enabled.filter((m) => m.manifest).map((m) => m.manifest.id));
+    const pack = this.modpacks.installed(gameDir);
+    return match.disable
+      .filter((d) => (d.kind === 'pack' ? Boolean(pack && pack.mods.some((m) => on.has(m.id))) : on.has(d.id)))
+      .map((d) => d.name);
   }
 
   /**
    * Install a new game version. mode 'keep' leaves older versions installed; 'replace'
    * also carries out replacePlan: moves installations set to an older version over to
-   * the new one and uninstalls the older versions. Returns { versionId, removed, moved, kept }.
+   * the new one, matching their mods to it (each `moved` entry carries its plan as `match`),
+   * and uninstalls the older versions. Returns { versionId, removed, moved, kept }.
    */
   async applyGameUpdate(id, mode = 'keep') {
     if (mode !== 'keep' && mode !== 'replace') throw new Error(`Unknown update mode: ${mode}`);
@@ -326,6 +386,7 @@ class Launcher extends EventEmitter {
       const plan = await this.replacePlan(id, vj);
       for (const m of plan.move) {
         this.profiles.update(m.profileId, { version: id });
+        await this.applyModMatch(m.match);
         result.moved.push(m);
       }
       for (const old of plan.remove) {
@@ -491,9 +552,18 @@ class Launcher extends EventEmitter {
 
   /**
    * Launch an installation. Installs the version first if needed.
-   * options.safeMode: start without mods. options.ignoreModErrors: launch even with mod errors.
+   * options.safeMode: start without mods. options.ignoreModErrors: launch even with mod errors
+   * (leaving out mods with errors and every mod that needs a left-out mod).
+   *
+   * When the resolved game version differs from the one the installation last launched
+   * (or it has mods and never launched), its mods are matched first: a plan that changes
+   * something rejects with err.code 'MOD_MATCH' and err.plan, unless options.matchMods is
+   * 'apply' (carry it out, then launch) or 'skip' (launch without changing). The version
+   * is recorded as launched only once the game process has started. If the catalog cannot
+   * be reached the launch goes on to the usual mod checks, and is asked again next time.
    */
-  async launch(profileId, { safeMode = false, ignoreModErrors = false } = {}) {
+  async launch(profileId, { safeMode = false, ignoreModErrors = false, matchMods } = {}) {
+    if (matchMods !== undefined && matchMods !== 'apply' && matchMods !== 'skip') throw new Error(`Unknown matchMods: ${matchMods}`);
     const profile = this.profiles.get(profileId);
     const settings = this.settings.get();
     if (!this.versions.cachedManifest()) await this.versions.refresh();
@@ -504,6 +574,29 @@ class Launcher extends EventEmitter {
       : await this.installVersion(versionId);
     const versionDir = this.paths.versionDir(versionId);
     const gameDir = this.profiles.gameDirFor(profile);
+
+    // Match mods to a game version not launched before. Skipped in safe mode and while the
+    // installation's mods are switched off (nothing is recorded then, so it is asked later).
+    let recordVersion = false;
+    if (!safeMode && profile.modsEnabled) {
+      const last = modMatch.readModState(gameDir).lastLaunchedVersion;
+      const changed = last === null ? this.mods.list(gameDir).length > 0 : last !== versionId;
+      recordVersion = true;
+      if (changed && matchMods !== 'skip') {
+        const plan = await this.planModMatch(profileId, { versionId });
+        if (plan.offline) {
+          recordVersion = false;
+        } else if (!plan.empty) {
+          if (matchMods !== 'apply') {
+            const err = new Error(`Mods need to change for game ${versionId}:\n${modMatch.describeModMatch(plan).map((l) => `- ${l}`).join('\n')}`);
+            err.code = 'MOD_MATCH';
+            err.plan = plan;
+            throw err;
+          }
+          await this.applyModMatch(plan);
+        }
+      }
+    }
 
     let modsManifest = null;
     const useMods = profile.modsEnabled && !safeMode && Boolean(versionJson.modApi);
@@ -517,8 +610,15 @@ class Launcher extends EventEmitter {
         err.issues = errors;
         throw err;
       }
-      // When ignoring errors, only load mods that have no errors of their own.
+      // When ignoring errors, leave out mods with errors and every mod that needs a left-out mod.
       const bad = new Set(errors.map((e) => e.modId));
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const m of order) {
+          if (bad.has(m.manifest.id)) continue;
+          if (Object.keys(m.manifest.dependencies || {}).some((dep) => bad.has(dep))) { bad.add(m.manifest.id); grew = true; }
+        }
+      }
       const loadable = order.filter((m) => !bad.has(m.manifest.id));
       modsManifest = this.mods.writeLaunchManifest(gameDir, loadable, { gameVersion: versionId, modApi: versionJson.modApi });
     }
@@ -539,6 +639,15 @@ class Launcher extends EventEmitter {
       detached,
       onOutput: (stream, text) => this.emit('log', { runId, stream, text }),
     });
+    if (recordVersion) {
+      child.once('spawn', () => {
+        try {
+          modMatch.updateModState(gameDir, (st) => { st.lastLaunchedVersion = versionId; });
+        } catch (err) {
+          this.emit('log', { runId, stream: 'launcher', text: `Could not record the launched version: ${err.message}\n` });
+        }
+      });
+    }
     this.running.set(runId, { child, profileId, versionId, startedAt: Date.now(), logFile });
     this.profiles.touch(profileId);
     this.emit('log', { runId, stream: 'launcher', text: `Starting ${versionId} for "${profile.name}"\n> ${plan.command} ${plan.args.join(' ')}\n` });
