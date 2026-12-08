@@ -1,5 +1,8 @@
 'use strict';
-// Exposes a small, explicit API to the renderer as window.bh.
+// Exposes a small, explicit API to the renderer as window.bhIpc. Each method resolves to
+// { ok: true, value } or { ok: false, error: { message, code, issues, plan } }: an Error
+// thrown across contextBridge keeps only its message, so the renderer (app.js) turns
+// failures back into errors with their fields.
 const { contextBridge, ipcRenderer } = require('electron');
 
 const METHODS = [
@@ -18,17 +21,7 @@ const METHODS = [
 const EVENTS = ['progress', 'log', 'game', 'launcherUpdate'];
 
 const api = {};
-for (const m of METHODS) {
-  api[m] = async (...args) => {
-    const r = await ipcRenderer.invoke(`bh:${m}`, ...args);
-    if (r.ok) return r.value;
-    const err = new Error(r.error.message);
-    err.code = r.error.code;
-    err.issues = r.error.issues;
-    err.plan = r.error.plan;
-    throw err;
-  };
-}
+for (const m of METHODS) api[m] = (...args) => ipcRenderer.invoke(`bh:${m}`, ...args);
 api.on = (event, cb) => {
   if (!EVENTS.includes(event)) throw new Error(`Unknown event ${event}`);
   const listener = (_e, payload) => cb(payload);
@@ -36,4 +29,4 @@ api.on = (event, cb) => {
   return () => ipcRenderer.removeListener(`bh:${event}`, listener);
 };
 
-contextBridge.exposeInMainWorld('bh', api);
+contextBridge.exposeInMainWorld('bhIpc', api);

@@ -1,6 +1,16 @@
 'use strict';
-/* global bh */
-// Renderer: talks to the backend only through window.bh (see src/main/preload.js).
+/* global bhIpc */
+// Renderer: talks to the backend only through window.bhIpc (see src/main/preload.js),
+// wrapped as `bh`: a failed call throws an Error that keeps the backend's code, issues and
+// plan (an Error thrown across Electron's contextBridge would keep only its message).
+const bh = {};
+for (const [name, call] of Object.entries(bhIpc)) {
+  bh[name] = name === 'on' ? call : async (...args) => {
+    const r = await call(...args);
+    if (r.ok) return r.value;
+    throw Object.assign(new Error(r.error.message), { code: r.error.code, issues: r.error.issues, plan: r.error.plan });
+  };
+}
 
 const ICONS = ['grass', 'stone', 'dirt', 'sand', 'wood', 'leaves', 'brick', 'gold', 'diamond', 'tnt'];
 const state = {
@@ -460,6 +470,7 @@ async function renderMods() {
     info.modsSupported
       ? el('span', { class: 'tag ok' }, `Mod API ${info.modApi}`)
       : el('span', { class: 'tag warn' }, info.versionId ? 'This version does not support mods' : 'Version unknown'),
+    el('button', { class: 'btn small', id: 'mods-match', onclick: matchModsOnPage }, 'Match mods to this version'),
     el('span', { class: 'grow' }),
     el('span', { class: 'muted small' }, info.modsDir));
 
@@ -540,10 +551,11 @@ async function renderMods() {
 }
 $('#mods-profile').addEventListener('change', (e) => { state.modsProfile = e.target.value; renderMods(); });
 $('#mods-refresh').addEventListener('click', renderMods);
-$('#mods-match').addEventListener('click', async () => {
+// "Match mods to this version" on the Mods page.
+async function matchModsOnPage(e) {
   const profileId = state.modsProfile;
   if (!profileId) return;
-  const button = $('#mods-match');
+  const button = e.currentTarget;
   button.disabled = true;
   try {
     const plan = await safe(() => bh.planModMatch(profileId));
@@ -557,7 +569,7 @@ $('#mods-match').addEventListener('click', async () => {
   } finally {
     button.disabled = false;
   }
-});
+}
 $('#mods-open').addEventListener('click', () => safe(() => bh.openPath('mods', state.modsProfile)));
 $('#mods-add').addEventListener('click', async () => {
   const r = await safe(() => bh.addModFiles(state.modsProfile));
