@@ -215,7 +215,7 @@ handle('checkGameUpdate', async (opts) => {
   return u;
 });
 handle('skipGameVersion', (id) => launcher.skipGameVersion(id));
-handle('applyGameUpdate', (id, mode) => launcher.applyGameUpdate(id, mode));
+handle('applyGameUpdate', (id, mode, opts) => launcher.applyGameUpdate(id, mode, opts || {}));
 
 // The launcher's own updates.
 handle('launcherUpdateState', () => selfUpdate.state);

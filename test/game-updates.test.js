@@ -147,11 +147,43 @@ test('replace update moves an installation and swaps its mods instead of holding
   assert.deepStrictEqual(u.replace.move[0].match.changes, [{ id: 'alpha', name: 'Alpha', kind: 'mod', from: '1.0.0', to: '2.0.0' }]);
   assert.deepStrictEqual(folder(l, modded.id), [['alpha-1.0.0.bhmod', true]], 'asking changes nothing');
 
-  const r = await l.applyGameUpdate('0.2.0', 'replace');
+  const r = await l.applyGameUpdate('0.2.0', 'replace', { matchMods: 'apply' }); // the prompt the player confirmed
   assert.deepStrictEqual(r.removed, ['0.1.0']);
+  assert.strictEqual(r.moved[0].modsDeferred, undefined);
   assert.deepStrictEqual(r.moved.map((m) => [m.name, m.match.changes.map((c) => `${c.id} ${c.from}->${c.to}`)]), [['Modded', ['alpha 1.0.0->2.0.0']]]);
   assert.strictEqual(l.profiles.get(modded.id).version, '0.2.0');
   assert.deepStrictEqual(folder(l, modded.id), [['alpha-2.0.0.bhmod', true]]);
+});
+
+test('an unattended replace moves installations without changing their mods; the next launch asks', async () => {
+  const { l, a, b } = await twoModded();
+  const { readModState, updateModState } = require('../src/core/mod-match');
+  for (const p of [a, b]) updateModState(l.gameDir(p.id), (s) => { s.lastLaunchedVersion = '0.1.0'; });
+  const plain = l.profiles.create({ name: 'Plain', version: '0.1.0' });
+  const n = countCatalog(l);
+  const r = await l.applyGameUpdate('0.2.0', 'replace', { matchMods: 'defer' });
+  assert.deepStrictEqual(r.removed, ['0.1.0']);
+  assert.deepStrictEqual(r.moved.map((m) => [m.name, Boolean(m.modsDeferred)]), [['A', true], ['B', true], ['Plain', false]]);
+  assert.strictEqual(n.download, 0, 'no mod file is downloaded');
+  for (const p of [a, b]) {
+    assert.strictEqual(l.profiles.get(p.id).version, '0.2.0');
+    assert.deepStrictEqual(folder(l, p.id), [['alpha-1.0.0.bhmod', true]], 'the mods folder is not changed');
+    assert.strictEqual(readModState(l.gameDir(p.id)).lastLaunchedVersion, '0.1.0');
+  }
+  await assert.rejects(l.launch(a.id), (err) => err.code === 'MOD_MATCH' && err.plan.changes.map((c) => c.to).join() === '2.0.0');
+  assert.deepStrictEqual(folder(l, a.id), [['alpha-1.0.0.bhmod', true]]);
+});
+
+test('an unattended replace still holds back an installation whose mod would be turned off', async () => {
+  const l = newLauncher(swapRepo.index);
+  await l.installVersion('0.1.0');
+  const modded = l.profiles.create({ name: 'Modded', version: '0.1.0' });
+  await l.installCatalogMod(modded.id, 'beta');
+  const r = await l.applyGameUpdate('0.2.0', 'replace', { matchMods: 'defer' });
+  assert.deepStrictEqual(r.kept, [{ id: '0.1.0', profiles: ['Modded'], reason: 'mods', mods: ['Beta'] }]);
+  assert.strictEqual(l.profiles.get(modded.id).version, '0.1.0');
+  assert.deepStrictEqual(folder(l, modded.id), [['beta-1.0.0.bhmod', true]]);
+  await assert.rejects(l.applyGameUpdate('0.2.0', 'replace', { matchMods: 'skip' }), /Unknown matchMods/);
 });
 
 test('holds back an installation whose enabled mod would be turned off, and names the mod', async () => {

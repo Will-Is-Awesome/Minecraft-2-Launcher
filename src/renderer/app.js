@@ -111,7 +111,8 @@ function choice(title, body, buttons) {
   bodyEl.replaceChildren(...[].concat(body).map((b) => (typeof b === 'string' ? el('p', {}, b) : b)));
   $('#choice-actions').replaceChildren(...buttons.map((b) => el('button', { class: `btn ${b.kind || ''}`, value: b.value }, b.label)));
   return new Promise((resolve) => {
-    dlg.addEventListener('close', () => resolve(dlg.returnValue), { once: true });
+    // Closed with Esc, the dialog's returnValue is '' (not the 'cancel' set below): either means cancel.
+    dlg.addEventListener('close', () => resolve(dlg.returnValue || 'cancel'), { once: true });
     dlg.returnValue = 'cancel';
     dlg.showModal();
   });
@@ -412,6 +413,9 @@ $('#inst-dialog').addEventListener('close', async () => {
 // The game version changed in the edit dialog: show what happens to the mods first.
 // Cancel keeps the old version (the other changes are saved).
 async function saveWithNewVersion(profile, input) {
+  // The other fields first (the game folder among them), so the plan is made for the folder it is applied to.
+  const saved = await safe(() => bh.updateProfile(profile.id, { ...input, version: profile.version }));
+  if (!saved) return;
   const checking = el('div', { class: 'toast' }, `Checking the mods for ${versionLabel(input.version)}…`);
   $('#toasts').append(checking);
   let plan;
@@ -424,14 +428,12 @@ async function saveWithNewVersion(profile, input) {
   }
   if (plan.offline || plan.empty) {
     // Nothing to match, or the mods can't be checked now (the launch checks again).
-    if (await safe(() => bh.updateProfile(profile.id, input))) {
+    if (await safe(() => bh.updateProfile(profile.id, { version: input.version }))) {
       toast(plan.offline ? `Installation saved. The mods could not be checked${plan.error ? ` (${plan.error})` : ''}; they are checked again when you play.` : 'Installation saved');
     }
     return;
   }
   const go = await confirmModMatch(plan, 'Save and match mods');
-  const saved = await safe(() => bh.updateProfile(profile.id, { ...input, version: profile.version }));
-  if (!saved) return;
   if (!go) { toast(`Installation saved; it stays on ${versionLabel(profile.version)}`); return; }
   // The plan that was shown is the one carried out.
   const r = await safe(() => bh.updateProfileVersion(profile.id, input.version, { plan }));
@@ -1094,15 +1096,19 @@ async function askGameUpdate(u) {
   await installGameUpdate(u.versionId, pick);
 }
 
-async function installGameUpdate(id, mode) {
+// unattended: installed because of the game-updates setting, without asking. Mods are then
+// not changed; installations whose mods should change ask about them when next played.
+async function installGameUpdate(id, mode, { unattended = false } = {}) {
   state.installing.set(id, { phase: 'resolving' });
   renderPlayButton();
   try {
-    const r = await bh.applyGameUpdate(id, mode);
+    const r = await bh.applyGameUpdate(id, mode, { matchMods: unattended ? 'defer' : 'apply' });
     const parts = [`Installed Block Haven ${id}`];
     if (r.removed.length) parts.push(`removed ${r.removed.join(', ')}`);
     if (r.moved.length) parts.push(`moved ${r.moved.length} installation${r.moved.length === 1 ? '' : 's'} to it`);
     toast(`${parts.join('; ')}.`);
+    const asking = r.moved.filter((m) => m.modsDeferred).length;
+    if (asking) toast(asking === 1 ? '1 installation will ask about its mods the next time you play it.' : `${asking} installations will ask about their mods the next time you play them.`);
     for (const k of r.kept) toast(k.reason === 'mods' ? `Kept ${k.id} for ${k.profiles.join(', ')}: their mods need it.` : `Kept ${k.id}: ${k.reason === 'running' ? 'it is running' : k.reason}.`);
   } catch (err) {
     toast(`Installing ${id} failed: ${err.message}`, 'error');
@@ -1126,7 +1132,7 @@ async function checkGameUpdate({ force = false } = {}) {
     const u = await bh.checkGameUpdate({ force });
     if (!u) return null;
     const mode = state.settings.gameUpdates;
-    if (!force && (mode === 'keep' || mode === 'replace')) await installGameUpdate(u.versionId, mode);
+    if (!force && (mode === 'keep' || mode === 'replace')) await installGameUpdate(u.versionId, mode, { unattended: true });
     else await askGameUpdate(u);
     return u;
   } catch (err) {

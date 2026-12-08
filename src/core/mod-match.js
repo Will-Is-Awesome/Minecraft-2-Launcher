@@ -30,26 +30,48 @@ const MOD_STATE_FILE = (gameDir) => path.join(gameDir, '.launcher', 'mod-state.j
 
 // ---------- the state file ----------
 
-/** The installation's mod state; a missing or broken file means empty values. */
+/** The file as stored: a plain object, or {} when it is missing or cannot be read for any reason. */
+function readRawModState(gameDir) {
+  let s;
+  try { s = readJson(MOD_STATE_FILE(gameDir), null); } catch { s = null; }
+  return s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+}
+
+/**
+ * The installation's mod state; a missing, broken or unreadable file means empty values.
+ * Fields this launcher does not know are kept (so rewriting a file a newer launcher wrote
+ * strips nothing), and so are origin values it does not know (originOf treats them as unknown).
+ */
 function readModState(gameDir) {
-  const s = readJson(MOD_STATE_FILE(gameDir), null) || {};
+  const s = readRawModState(gameDir);
   const origins = {};
   if (s.origins && typeof s.origins === 'object' && !Array.isArray(s.origins)) {
-    for (const [id, o] of Object.entries(s.origins)) if (o === 'catalog' || o === 'file') origins[id] = o;
+    for (const [id, o] of Object.entries(s.origins)) if (typeof o === 'string') origins[id] = o;
   }
   return {
+    ...s,
     origins,
     autoDisabled: Array.isArray(s.autoDisabled) ? s.autoDisabled.filter((id) => typeof id === 'string') : [],
     lastLaunchedVersion: typeof s.lastLaunchedVersion === 'string' ? s.lastLaunchedVersion : null,
   };
 }
 
-/** Change the mod state: `change(state)` edits it in place. Returns the saved state. */
+/**
+ * Change the mod state: `change(state)` edits it in place. Returns the saved state, or
+ * null when the file could not be written: it only helps matching (where a mod came from,
+ * what the launcher turned off, the last launched version), so a file that cannot be
+ * written never stops installing, matching or launching.
+ */
 function updateModState(gameDir, change) {
   const s = readModState(gameDir);
   change(s);
   s.autoDisabled = [...new Set(s.autoDisabled)].sort();
-  writeJson(MOD_STATE_FILE(gameDir), s);
+  try {
+    writeJson(MOD_STATE_FILE(gameDir), s);
+  } catch {
+    try { fs.rmSync(`${MOD_STATE_FILE(gameDir)}.${process.pid}.tmp`, { force: true }); } catch { /* ignore */ }
+    return null;
+  }
   return s;
 }
 

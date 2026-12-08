@@ -240,6 +240,8 @@ class Launcher extends EventEmitter {
    * the version. options.plan: the plan the player was shown (from previewModMatch); it is
    * carried out as it is when it was made for this installation and the version `version`
    * resolves to, so the player gets what they agreed to; otherwise a plan is made here.
+   * The plan is carried out before the version is saved: if it fails (a download), the call
+   * rejects and the installation keeps its old version and mods.
    * Returns { profile, match } where match is applyModMatch's result, or null when nothing
    * was matched (matchMods false, catalog unreachable, version unknown).
    */
@@ -252,8 +254,8 @@ class Launcher extends EventEmitter {
       if (shown && versionId && shown.profileId === profileId && shown.versionId === versionId) plan = shown;
       else if (versionId) plan = await this.planModMatch(profileId, { versionId });
     }
-    const profile = this.profiles.update(profileId, { version });
     const match = plan && !plan.offline ? await this.applyModMatch(plan) : null;
+    const profile = this.profiles.update(profileId, { version });
     return { profile, match };
   }
 
@@ -410,16 +412,28 @@ class Launcher extends EventEmitter {
    * and uninstalls the older versions. The plans are made (and their files downloaded)
    * here, right before they are applied. An installation whose mods cannot be matched
    * stays on its version, which is then kept (in `kept`, with the error as reason).
+   * options.matchMods: 'apply' (default; the player confirmed the prompt that showed the
+   * plans) or 'defer' (the update runs unattended, from the game-updates setting): an
+   * installation whose mods would change moves to the new version with its mods as they
+   * are, and its `moved` entry has `modsDeferred: true`; its last launched version is not
+   * touched, so its next launch shows the plan and asks. Installations that would have
+   * enabled mods turned off are held back either way.
    * Returns { versionId, removed, moved, kept }.
    */
-  async applyGameUpdate(id, mode = 'keep') {
+  async applyGameUpdate(id, mode = 'keep', { matchMods = 'apply' } = {}) {
     if (mode !== 'keep' && mode !== 'replace') throw new Error(`Unknown update mode: ${mode}`);
+    if (matchMods !== 'apply' && matchMods !== 'defer') throw new Error(`Unknown matchMods: ${matchMods}`);
     const vj = await this.installVersion(id);
     const result = { versionId: id, removed: [], moved: [], kept: [] };
     if (mode === 'replace') {
-      const plan = await this.replacePlan(id, vj, { download: true });
+      const plan = await this.replacePlan(id, vj, { download: matchMods === 'apply' });
       const stays = new Set();
       for (const m of plan.move) {
+        if (matchMods === 'defer' && !m.match.empty && !m.match.offline) {
+          this.profiles.update(m.profileId, { version: id });
+          result.moved.push({ ...m, modsDeferred: true });
+          continue;
+        }
         try {
           await this.applyModMatch(m.match); // before the version changes, so a failure leaves it as it was
         } catch (err) {
@@ -621,14 +635,14 @@ class Launcher extends EventEmitter {
    * When the resolved game version differs from the one the installation last launched
    * (or it has mods and never launched), its mods are matched first: a plan that changes
    * something rejects with err.code 'MOD_MATCH' and err.plan, unless options.matchMods is
-   * 'apply' (carry it out, then launch) or 'skip' (launch without changing). The version
+   * 'apply' (carry it out, then launch). The version
    * is recorded as launched only once the game process has started. If the catalog cannot
    * be reached the launch goes on to the usual mod checks, and is asked again next time.
    * options.shownLines: with 'apply', the lines (describeModMatch) the player agreed to; the
    * plan is made again here, and if its lines differ it rejects with 'MOD_MATCH' again.
    */
   async launch(profileId, { safeMode = false, ignoreModErrors = false, matchMods, shownLines = null } = {}) {
-    if (matchMods !== undefined && matchMods !== 'apply' && matchMods !== 'skip') throw new Error(`Unknown matchMods: ${matchMods}`);
+    if (matchMods !== undefined && matchMods !== 'apply') throw new Error(`Unknown matchMods: ${matchMods}`);
     const profile = this.profiles.get(profileId);
     const settings = this.settings.get();
     if (!this.versions.cachedManifest()) await this.versions.refresh();
@@ -647,7 +661,7 @@ class Launcher extends EventEmitter {
       const last = modMatch.readModState(gameDir).lastLaunchedVersion;
       const changed = last === null ? this.mods.list(gameDir).length > 0 : last !== versionId;
       recordVersion = true;
-      if (changed && matchMods !== 'skip') {
+      if (changed) {
         // The catalog as last fetched (fetched again when over 10 minutes old), so an
         // unreachable catalog costs at most one try every 10 minutes, not every launch.
         const plan = await this.matchPlanFor(profile, versionId, versionJson, { refresh: false });
@@ -710,10 +724,8 @@ class Launcher extends EventEmitter {
     });
     if (recordVersion) {
       child.once('spawn', () => {
-        try {
-          modMatch.updateModState(gameDir, (st) => { st.lastLaunchedVersion = versionId; });
-        } catch (err) {
-          this.emit('log', { runId, stream: 'launcher', text: `Could not record the launched version: ${err.message}\n` });
+        if (!modMatch.updateModState(gameDir, (st) => { st.lastLaunchedVersion = versionId; })) {
+          this.emit('log', { runId, stream: 'launcher', text: `Could not record the launched version in ${modMatch.MOD_STATE_FILE(gameDir)}\n` });
         }
       });
     }

@@ -15,7 +15,9 @@ The desktop launcher for **Minecraft 2 "Block Haven"**. Like other modern game l
 
 ## Mods follow the game version
 
-When an installation's game version changes, the launcher swaps its catalog mods and its modpack to the newest versions that fit the new version, up or down. This happens when you change the version in **Edit**, when **Install and replace** moves installations to a new release, and at **Play** when an installation runs a version it hasn't run before (for example one set to "latest release"). The **Match mods to this version** button on the Mods page does it on request.
+When an installation's game version changes, the launcher swaps its catalog mods and its modpack to the newest versions that fit the new version, up or down. This happens when you change the version in **Edit**, when you choose **Install and replace** in the new-version prompt, and at the first **Play** after an installation's game version changed (for example one set to "latest release" when a new release comes out). That includes the first Play after upgrading to this launcher, for every installation that has mods. The **Match mods to this version** button on the Mods page does it on request.
+
+When Settings makes "Install and replace" happen without asking, the launcher moves installations to the new release but doesn't change their mods. Each installation whose mods should change asks about them, with the list of changes, the next time you play it, and a message says how many will ask. An installation that would have mods turned off on the new release stays on its version, as before.
 
 The launcher always shows what will change first, and changes nothing until you agree:
 - A mod or pack with no version for the new game is turned off, never deleted. It is turned back on when a later change finds a version that fits.

@@ -222,6 +222,21 @@ test('the edit dialog applies the plan it showed, even when the catalog changed 
   assert.deepStrictEqual(back.match.changed.map((c) => c.to), ['1.0.0']);
 });
 
+test('a shown plan that fails to apply leaves the installation on its old version with its old mods', async () => {
+  const repo = writeRepo({ mods: [
+    { id: 'alpha', name: 'Alpha', version: '1.0.0', gameVersions: '>=0.1.0 <0.2.0' },
+    { id: 'alpha', name: 'Alpha', version: '2.0.0', gameVersions: '>=0.2.0' },
+  ] });
+  const l = newLauncher(repo.index);
+  const profile = l.profiles.create({ name: 'Edited', version: '0.1.0' });
+  await l.installCatalogMod(profile.id, 'alpha');
+  const shown = await l.previewModMatch(profile.id, { version: '0.2.0' });
+  fs.rmSync(repo.files['alpha@2.0.0']);
+  await assert.rejects(l.updateProfileVersion(profile.id, '0.2.0', { plan: shown }));
+  assert.strictEqual(l.profiles.get(profile.id).version, '0.1.0');
+  assert.deepStrictEqual(folder(l, profile.id), [['alpha-1.0.0.bhmod', true]]);
+});
+
 test('previewModMatch downloads nothing and leaves the catalog alone for an installation without mods', async () => {
   const l = newLauncher(path.join(tmpDir(), 'gone', 'index.json'));
   const plain = l.profiles.create({ name: 'Plain', version: '0.1.0' });
@@ -280,21 +295,20 @@ test('launch with matchMods apply swaps then starts and records the version', as
   assert.strictEqual(lastLaunched(l, id), '0.2.0');
 });
 
-test('launch with matchMods skip starts without changing', async () => {
-  const { l, id, output } = movedInstallation(looseRepo);
-  const run = await l.launch(id, { matchMods: 'skip' });
-  assert.strictEqual(await waitForExit(l, run.runId), 0, output());
+test('launch takes no other matchMods choice', async () => {
+  const { l, id } = movedInstallation(looseRepo);
+  await assert.rejects(l.launch(id, { matchMods: 'skip' }), /Unknown matchMods/);
   assert.deepStrictEqual(folder(l, id), [['alpha-1.0.0.bhmod', true]]);
-  assert.match(output(), /\+ alpha 1\.0\.0/);
-  assert.strictEqual(lastLaunched(l, id), '0.2.0');
+  assert.strictEqual(lastLaunched(l, id), '0.1.0');
 });
 
 test('second launch on the same version does not ask', async () => {
   const { l, id, output } = movedInstallation(looseRepo);
   await assert.rejects(l.launch(id), (err) => err.code === 'MOD_MATCH');
-  const first = await l.launch(id, { matchMods: 'skip' });
+  const first = await l.launch(id, { matchMods: 'apply' });
   await waitForExit(l, first.runId);
-  // The match would still change Alpha, but the version is the one last launched.
+  // The player puts Alpha 1.0.0 back: the match would change it again, but the version is the one last launched.
+  l.mods.install(l.gameDir(id), looseRepo.files['alpha@1.0.0']);
   const second = await l.launch(id);
   assert.strictEqual(await waitForExit(l, second.runId), 0, output());
   assert.deepStrictEqual(folder(l, id), [['alpha-1.0.0.bhmod', true]]);
@@ -326,6 +340,18 @@ test('offline falls through to the mod-errors check', async () => {
   await assert.rejects(l.launch(id), (err) => err.code === 'MOD_ERRORS' && err.issues.some((i) => i.modId === 'alpha'));
   assert.deepStrictEqual(folder(l, id), [['alpha-1.0.0.bhmod', true]]);
   assert.strictEqual(lastLaunched(l, id), '0.1.0');
+});
+
+test('a state file that cannot be read never stops a launch', async () => {
+  const { l, id, gameDir, output } = movedInstallation(strictRepo);
+  const file = path.join(gameDir, '.launcher', 'mod-state.json');
+  fs.rmSync(file);
+  fs.mkdirSync(path.join(file, 'inside'), { recursive: true }); // EISDIR on read, and it cannot be replaced
+  // Read as empty: never launched with mods, so it asks (instead of failing with EISDIR).
+  await assert.rejects(l.launch(id), (err) => err.code === 'MOD_MATCH');
+  const run = await l.launch(id, { matchMods: 'apply' });
+  assert.strictEqual(await waitForExit(l, run.runId), 0, output());
+  assert.deepStrictEqual(folder(l, id), [['alpha-2.0.0.bhmod', true]]);
 });
 
 test('play anyway leaves out mods that need a left-out mod', async () => {

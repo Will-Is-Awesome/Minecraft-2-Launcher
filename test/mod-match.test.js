@@ -445,3 +445,23 @@ test('a plan made without downloads applies, and a failed download when applying
   await l2.applyModMatch(await l2.planModMatch(id2, { versionId: '2.5.0', download: false }));
   assert.deepStrictEqual(folder(l2, id2), [['alpha-2.0.0.bhmod', true]]);
 });
+
+test('the state file: any read failure is empty state; unknown fields and origins survive a rewrite', () => {
+  const { updateModState, recordOrigin, forgetMod, MOD_STATE_FILE } = require('../src/core/mod-match');
+  const gameDir = tmpDir();
+  const file = MOD_STATE_FILE(gameDir);
+  fs.mkdirSync(file, { recursive: true }); // the path is a directory: EISDIR
+  assert.deepStrictEqual(readModState(gameDir), { origins: {}, autoDisabled: [], lastLaunchedVersion: null });
+  fs.rmSync(file, { recursive: true });
+  // A file written by a newer launcher.
+  fs.writeFileSync(file, JSON.stringify({ origins: { a: 'catalog', b: 'store', c: 'file' }, autoDisabled: ['x'], lastLaunchedVersion: '1.0.0', pinned: { a: '1.0.0' } }));
+  recordOrigin(gameDir, 'd', 'catalog');
+  let saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepStrictEqual(saved, { origins: { a: 'catalog', b: 'store', c: 'file', d: 'catalog' }, autoDisabled: ['x'], lastLaunchedVersion: '1.0.0', pinned: { a: '1.0.0' } });
+  forgetMod(gameDir, 'b');
+  updateModState(gameDir, (s) => { s.lastLaunchedVersion = '2.0.0'; });
+  saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepStrictEqual(saved, { origins: { a: 'catalog', c: 'file', d: 'catalog' }, autoDisabled: ['x'], lastLaunchedVersion: '2.0.0', pinned: { a: '1.0.0' } });
+  // An origin this launcher does not know counts as unknown when matching (decided by the file's checksum).
+  assert.strictEqual(readModState(gameDir).origins.c, 'file');
+});
