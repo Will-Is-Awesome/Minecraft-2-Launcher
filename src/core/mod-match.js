@@ -429,7 +429,8 @@ function describeModMatch(plan) {
  * risky: it should never happen without asking (a new major version, a mod turned off,
  *   a change to an older version, a pack held back by a mod installed from a file);
  * versions: { id: version } it moves to (a mod turned back on: { id: 'on' }), what
- *   skipping records; skipped: the player skipped exactly these versions before.
+ *   skipping records; skipped: the player skipped every one of these versions before;
+ *   anySkipped: at least one of them (automatic updates then leave it to the pop-up).
  * state: the installation's mod state (readModState).
  */
 function updateOffer(plan, state) {
@@ -441,11 +442,13 @@ function updateOffer(plan, state) {
   for (const c of ups) versions[c.id] = c.to;
   for (const e of plan.enable) versions[e.id] = 'on';
   const skippedMap = (state && state.skippedUpdates && typeof state.skippedUpdates === 'object') ? state.skippedUpdates : {};
-  const skipped = Object.entries(versions).every(([id, v]) => skippedMap[id] === v);
+  const skippedIds = Object.entries(versions).filter(([id, v]) => skippedMap[id] === v).map(([id]) => id);
+  const skipped = skippedIds.length === Object.keys(versions).length;
+  const anySkipped = skippedIds.length > 0;
   const heldBack = plan.untouched.some((u) => u.kind === 'pack');
   const risky = plan.majorChange || plan.disable.length > 0 || ups.length !== plan.changes.length || heldBack;
   const lines = describeModMatch({ ...plan, untouched: plan.untouched.filter((u) => u.kind === 'pack') });
-  return { lines, risky, skipped, versions };
+  return { lines, risky, skipped, anySkipped, versions };
 }
 
 /** Remember that the player skipped these versions (updateOffer's `versions`). */

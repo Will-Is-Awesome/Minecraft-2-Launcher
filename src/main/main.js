@@ -100,7 +100,7 @@ function handle(name, fn) {
     try {
       return { ok: true, value: await fn(...args) };
     } catch (err) {
-      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null, plan: withLines(err.plan) || null } };
+      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null, plan: withLines(err.plan) || null, offer: err.offer || null } };
     }
   });
 }

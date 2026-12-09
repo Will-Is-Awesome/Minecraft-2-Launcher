@@ -31,7 +31,8 @@ as the game update check), and when you press "Check for updates" in Settings.
 > [Not now] [Skip these versions] [Update]
 
 - **Update** updates every listed installation and shows a short "Updated" note.
-- **Not now** closes it; it asks again the next time the launcher opens.
+- **Not now** closes it; the same updates are offered again the next time the launcher opens
+  (with "Update automatically", an update that needs care is also asked about at Play).
 - **Skip these versions** stops asking about exactly these versions. A newer one asks again.
 
 **Automatic updates** happen when you press Play, just before the game starts, so the launcher
@@ -45,10 +46,12 @@ stop and ask (with the same pop-up) when an update:
 ## Rules that stay the same
 
 - Mods installed from a file are never changed, updated or removed.
-- Only newer versions are offered. The launcher never offers to move a mod down on the same game
-  version.
+- Only newer versions start an offer. If the same plan would also move a mod down (a mod on a
+  prerelease when a stable version now fits), that line is shown and the update always asks.
 - Only versions that work with the installation's game version and mod API are offered.
-- An installation whose game is running is left alone until it stops.
+- An installation whose game is running (or that shares its folder with one) is left alone until
+  it stops, and Play waits while an installation's mods are being updated.
+- Under "Update automatically", an update that repeats a skipped version waits for the pop-up.
 - If the catalog can't be reached, nothing is shown; it tries again at the next check.
 
 ## What I recommend

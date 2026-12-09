@@ -8,7 +8,7 @@ for (const [name, call] of Object.entries(bhIpc)) {
   bh[name] = name === 'on' ? call : async (...args) => {
     const r = await call(...args);
     if (r.ok) return r.value;
-    throw Object.assign(new Error(r.error.message), { code: r.error.code, issues: r.error.issues, plan: r.error.plan });
+    throw Object.assign(new Error(r.error.message), { code: r.error.code, issues: r.error.issues, plan: r.error.plan, offer: r.error.offer });
   };
 }
 
@@ -259,6 +259,11 @@ async function launchProfile(profileId, opts = {}) {
       state.launching = false;
       // The lines shown go along: if the plan changed meanwhile, the player is asked again.
       if (go) return launchProfile(profileId, { ...opts, matchMods: 'apply', shownLines: err.plan.lines });
+    } else if (err.code === 'MOD_UPDATE' && err.offer) {
+      // Automatic mod updates: one that needs care is asked about, then the game starts either way.
+      state.launching = false;
+      await askModUpdates([err.offer]);
+      return launchProfile(profileId, { ...opts, modUpdates: 'asked' });
     } else if (err.code === 'MOD_ERRORS') {
       const pick = await choice('Mod problems', [
         'Some mods in this installation have problems:',
@@ -274,7 +279,7 @@ async function launchProfile(profileId, opts = {}) {
       if (pick === 'mods') { state.modsProfile = profileId; showPage('mods'); }
       if (pick === 'safe') return launchProfile(profileId, { safeMode: true });
       // A matchMods choice made for this launch carries over.
-      if (pick === 'force') return launchProfile(profileId, { ignoreModErrors: true, ...(opts.matchMods ? { matchMods: opts.matchMods, shownLines: opts.shownLines } : {}) });
+      if (pick === 'force') return launchProfile(profileId, { ignoreModErrors: true, modUpdates: 'asked', ...(opts.matchMods ? { matchMods: opts.matchMods, shownLines: opts.shownLines } : {}) });
     } else {
       toast(err.message, 'error');
     }
@@ -1148,6 +1153,9 @@ async function checkGameUpdate({ force = false } = {}) {
 
 // Newer mod and pack versions for the game version an installation already runs.
 let modUpdateBusy = false;
+// "Not now": the same updates are not offered again until the launcher is next opened.
+let modUpdatesDismissed = null;
+const offerKey = (offers) => JSON.stringify(offers.map((o) => [o.profileId, o.lines]));
 async function askModUpdates(offers) {
   const always = el('input', { type: 'checkbox' });
   const body = [
@@ -1166,7 +1174,7 @@ async function askModUpdates(offers) {
     { label: 'Skip these versions', value: 'skip' },
     { label: 'Update', value: 'update', kind: 'primary' },
   ]);
-  if (pick === 'cancel') return;
+  if (pick === 'cancel') { modUpdatesDismissed = offerKey(offers); return; }
   if (pick === 'skip') {
     await safe(() => bh.skipModUpdates(offers.map((o) => ({ profileId: o.profileId, versions: o.versions }))));
     toast("You won't be asked about these versions again. Newer ones will be offered.");
@@ -1194,7 +1202,11 @@ async function checkModUpdates({ force = false } = {}) {
   modUpdateBusy = true;
   try {
     const offers = await bh.checkModUpdates({ force });
-    if (offers.length) await askModUpdates(offers);
+    if (!offers.length) return offers;
+    if (!force && offerKey(offers) === modUpdatesDismissed) return [];
+    // The check can take a while (it fetches the catalog): don't take over a dialog that opened meanwhile.
+    if ([...document.querySelectorAll('dialog')].some((d) => d.open)) return force ? offers : [];
+    await askModUpdates(offers);
     return offers;
   } catch (err) {
     if (force) toast(`Couldn't check for mod updates: ${err.message}`, 'error');

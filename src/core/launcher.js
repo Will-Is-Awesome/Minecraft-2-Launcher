@@ -33,6 +33,7 @@ class Launcher extends EventEmitter {
     this.modpacks = new Modpacks(this.mods);
     this.catalog = new Catalog(this.paths, this.settings);
     this.running = new Map(); // runId -> { child, profileId, versionId, startedAt }
+    this.updatingMods = new Set(); // game folders whose mods applyModUpdates is changing
     this.nextRunId = 1;
   }
 
@@ -311,11 +312,11 @@ class Launcher extends EventEmitter {
     const mode = this.settings.get().modUpdates;
     if (mode === 'off' && !force) return [];
     if (!this.versions.cachedManifest() && this.versions.manifestUrl()) await this.versions.refresh();
-    const running = new Set([...this.running.values()].map((r) => r.profileId));
+    const running = this.runningGameDirs();
     const candidates = [];
     for (const profile of this.profiles.list()) {
-      if (!profile.modsEnabled || running.has(profile.id)) continue;
       const gameDir = this.profiles.gameDirFor(profile);
+      if (!profile.modsEnabled || running.has(gameDir)) continue;
       if (!this.mods.list(gameDir).length) continue;
       const versionId = this.versions.resolveId(profile.version);
       if (!versionId || modMatch.readModState(gameDir).lastLaunchedVersion !== versionId) continue;
@@ -330,6 +331,13 @@ class Launcher extends EventEmitter {
       offers.push(offer);
     }
     return offers;
+  }
+
+  /** Game folders of running games (two installations can share a folder). */
+  runningGameDirs() {
+    const dirs = new Set();
+    for (const r of this.running.values()) { try { dirs.add(this.gameDir(r.profileId)); } catch { /* installation deleted */ } }
+    return dirs;
   }
 
   /** The update offer for one installation on game version versionId, or null (see checkModUpdates). */
@@ -357,22 +365,28 @@ class Launcher extends EventEmitter {
     const out = { updated: [], changed: [], failed: [] };
     if (!Array.isArray(shown) || !shown.length) return out;
     await this.catalog.get();
-    const running = new Set([...this.running.values()].map((r) => r.profileId));
     for (const s of shown) {
       let profile;
       try { profile = this.profiles.get(s.profileId); } catch { continue; }
-      if (running.has(profile.id)) { out.failed.push({ profileId: profile.id, name: profile.name, error: 'Its game is running. Try again once it has stopped.' }); continue; }
       const gameDir = this.profiles.gameDirFor(profile);
-      const versionId = this.versions.resolveId(profile.version);
-      const offer = versionId ? await this.updateOfferFor(profile, gameDir, versionId) : null;
-      if (!offer) continue;
-      if (JSON.stringify(offer.lines) !== JSON.stringify(s.lines)) { out.changed.push(offer); continue; }
+      if (this.runningGameDirs().has(gameDir) || this.updatingMods.has(gameDir)) {
+        out.failed.push({ profileId: profile.id, name: profile.name, error: 'Its game is running. Try again once it has stopped.' });
+        continue;
+      }
+      // Play waits for this folder until its mods are done (see launch).
+      this.updatingMods.add(gameDir);
       try {
+        const versionId = this.versions.resolveId(profile.version);
+        const offer = versionId ? await this.updateOfferFor(profile, gameDir, versionId) : null;
+        if (!offer) continue;
+        if (JSON.stringify(offer.lines) !== JSON.stringify(s.lines)) { out.changed.push(offer); continue; }
         await this.applyModMatch(offer.plan);
         modMatch.clearSkippedUpdates(gameDir, Object.keys(offer.versions));
         out.updated.push({ profileId: profile.id, name: profile.name, lines: offer.lines });
       } catch (err) {
         out.failed.push({ profileId: profile.id, name: profile.name, error: err.message });
+      } finally {
+        this.updatingMods.delete(gameDir);
       }
     }
     return out;
@@ -735,8 +749,12 @@ class Launcher extends EventEmitter {
    * be reached the launch goes on to the usual mod checks, and is asked again next time.
    * options.shownLines: with 'apply', the lines (describeModMatch) the player agreed to; the
    * plan is made again here, and if its lines differ it rejects with 'MOD_MATCH' again.
+   * With the modUpdates setting 'auto' and the version unchanged, newer mod versions that are
+   * safe to take are taken first (result.modsUpdated: their lines); one that needs care
+   * (see modMatch.updateOffer) rejects with err.code 'MOD_UPDATE' and err.offer, unless
+   * options.modUpdates is 'asked' (the player was shown it).
    */
-  async launch(profileId, { safeMode = false, ignoreModErrors = false, matchMods, shownLines = null } = {}) {
+  async launch(profileId, { safeMode = false, ignoreModErrors = false, matchMods, shownLines = null, modUpdates } = {}) {
     if (matchMods !== undefined && matchMods !== 'apply') throw new Error(`Unknown matchMods: ${matchMods}`);
     const profile = this.profiles.get(profileId);
     const settings = this.settings.get();
@@ -748,6 +766,7 @@ class Launcher extends EventEmitter {
       : await this.installVersion(versionId);
     const versionDir = this.paths.versionDir(versionId);
     const gameDir = this.profiles.gameDirFor(profile);
+    if (this.updatingMods.has(gameDir)) throw new Error('This installation\'s mods are being updated. Try again in a moment.');
 
     // Match mods to a game version not launched before. Skipped in safe mode and while the
     // installation's mods are switched off (nothing is recorded then, so it is asked later).
@@ -775,18 +794,29 @@ class Launcher extends EventEmitter {
           }
           await this.applyModMatch(plan);
         }
-      } else if (settings.modUpdates === 'auto' && ![...this.running.values()].some((r) => r.profileId === profileId)) {
+      } else if (settings.modUpdates === 'auto' && modUpdates !== 'asked' && !this.runningGameDirs().has(gameDir)) {
         // Same version as last time: with automatic mod updates, take newer versions that are
-        // safe to take without asking. Anything that goes wrong here never stops the launch.
+        // safe to take without asking. One that needs care rejects with 'MOD_UPDATE' and
+        // err.offer, so the window can ask, then launch again with modUpdates 'asked'.
+        // Anything that goes wrong here never stops the launch.
+        let offer = null;
         try {
-          const offer = await this.updateOfferFor(profile, gameDir, versionId);
-          if (offer && !offer.risky && !offer.skipped) {
+          offer = await this.updateOfferFor(profile, gameDir, versionId);
+          if (offer && !offer.risky && !offer.anySkipped) {
             await this.applyModMatch(offer.plan);
             modMatch.clearSkippedUpdates(gameDir, Object.keys(offer.versions));
             modsUpdated = offer.lines;
           }
         } catch (err) {
+          offer = null;
           modsUpdateError = err.message;
+        }
+        if (offer && offer.risky && !offer.skipped) {
+          const err = new Error(`Mod updates for "${profile.name}" need your OK:\n${offer.lines.map((l) => `- ${l}`).join('\n')}`);
+          err.code = 'MOD_UPDATE';
+          const { plan: _plan, ...forWindow } = offer;
+          err.offer = forWindow;
+          throw err;
         }
       }
     }

@@ -141,12 +141,18 @@ test('automatic: the check returns only risky updates; Play takes safe ones befo
   assert.match(output(), /\+ alpha 1\.1\.0/, 'the game loaded the new version');
 });
 
-test('automatic: Play leaves risky and skipped updates for the pop-up', async () => {
+test('automatic: Play asks about risky updates and leaves skipped ones alone', async () => {
   const risky = await played(majorRepo);
   risky.l.settings.update({ modUpdates: 'auto' });
   assert.strictEqual((await risky.l.checkModUpdates()).length, 1, 'the pop-up still asks');
   await risky.l.catalog.get({ refresh: true });
-  const run = await risky.l.launch(risky.id);
+  await assert.rejects(risky.l.launch(risky.id), (err) => {
+    assert.strictEqual(err.code, 'MOD_UPDATE');
+    assert.deepStrictEqual([err.offer.name, err.offer.lines[0], err.offer.risky, 'plan' in err.offer], ['World', 'Alpha 1.0.0 → 2.0.0', true, false]);
+    return true;
+  });
+  assert.strictEqual(risky.l.runningGames().length, 0);
+  const run = await risky.l.launch(risky.id, { modUpdates: 'asked' });
   assert.strictEqual(run.modsUpdated, null);
   assert.strictEqual(await waitForExit(risky.l, run.runId), 0, risky.output());
   assert.deepStrictEqual(folder(risky.l, risky.id), [['alpha-1.0.0.bhmod', true]]);
@@ -194,12 +200,12 @@ test('updateOffer', () => {
   assert.strictEqual(updateOffer(plan({ disable: [{ id: 'b', name: 'B', kind: 'mod', reason: 'r' }] }), {}), null);
   const file = { id: 'f', name: 'F', reason: 'file' };
   assert.deepStrictEqual(updateOffer(plan({ changes: [up], untouched: [file] }), {}),
-    { lines: ['A 1.0.0 → 1.1.0'], risky: false, skipped: false, versions: { a: '1.1.0' } });
+    { lines: ['A 1.0.0 → 1.1.0'], risky: false, skipped: false, anySkipped: false, versions: { a: '1.1.0' } });
   assert.strictEqual(updateOffer(plan({ changes: [up], disable: [{ id: 'b', name: 'B', kind: 'mod', reason: 'r' }] }), {}).risky, true);
   assert.strictEqual(updateOffer(plan({ changes: [up, { ...up, id: 'c', from: '2.0.0', to: '1.0.0' }] }), {}).risky, true);
   assert.strictEqual(updateOffer(plan({ changes: [up], untouched: [{ id: 'p', name: 'P', reason: 'file', kind: 'pack', text: 'held back' }] }), {}).risky, true);
   const on = updateOffer(plan({ enable: [{ id: 'e', name: 'E' }] }), { skippedUpdates: { e: 'on' } });
-  assert.deepStrictEqual(on, { lines: ['E will be turned back on'], risky: false, skipped: true, versions: { e: 'on' } });
+  assert.deepStrictEqual(on, { lines: ['E will be turned back on'], risky: false, skipped: true, anySkipped: true, versions: { e: 'on' } });
 });
 
 test('the skip record survives a rewrite by launcher 0.7.0 code paths', async () => {
@@ -208,4 +214,37 @@ test('the skip record survives a rewrite by launcher 0.7.0 code paths', async ()
   updateModState(gameDir, (s) => { s.lastLaunchedVersion = '0.2.0'; });
   const raw = JSON.parse(fs.readFileSync(path.join(gameDir, '.launcher', 'mod-state.json'), 'utf8'));
   assert.deepStrictEqual(raw.skippedUpdates, { alpha: '1.1.0' });
+});
+
+test('automatic: an offer that repeats a skipped version is left to the pop-up', async () => {
+  const twoRepo = writeRepo({ mods: [alpha('1.0.0'), alpha('1.1.0'), beta('1.0.0'), beta('1.1.0')] });
+  const { l, id, output } = await played(newerRepo);
+  await l.installCatalogMod(id, 'beta');
+  l.skipModUpdates((await l.checkModUpdates()).map((o) => ({ profileId: o.profileId, versions: o.versions })));
+  l.settings.update({ contentSources: [twoRepo.index], modUpdates: 'auto' });
+  await l.catalog.get({ refresh: true });
+  const forced = await l.checkModUpdates({ force: true });
+  assert.deepStrictEqual(forced.map((o) => [o.skipped, o.anySkipped]), [[false, true]]);
+  const run = await l.launch(id);
+  assert.strictEqual(run.modsUpdated, null);
+  assert.strictEqual(await waitForExit(l, run.runId), 0, output());
+  assert.deepStrictEqual(folder(l, id).map(([f]) => f), ['alpha-1.0.0.bhmod', 'beta-1.0.0.bhmod']);
+});
+
+test('Play waits while an installation\'s mods are being updated; a running game in a shared folder blocks updates', async () => {
+  const { l, id, gameDir, output } = await played(newerRepo);
+  l.updatingMods.add(gameDir);
+  await assert.rejects(l.launch(id), /being updated/);
+  l.updatingMods.delete(gameDir);
+
+  const twin = l.profiles.create({ name: 'Twin', version: '0.2.0', gameDir, env: { SAMPLE_GAME_SECONDS: '2' } });
+  assert.strictEqual(l.gameDir(twin.id), gameDir);
+  const shown = (await l.checkModUpdates()).filter((o) => o.profileId === id).map((o) => ({ profileId: o.profileId, lines: o.lines }));
+  assert.strictEqual(shown.length, 1);
+  const run = await l.launch(twin.id);
+  assert.deepStrictEqual(await l.checkModUpdates(), []);
+  const r = await l.applyModUpdates(shown);
+  assert.deepStrictEqual([r.updated, r.failed.map((f) => f.name)], [[], ['World']]);
+  assert.strictEqual(await waitForExit(l, run.runId), 0, output());
+  assert.deepStrictEqual(folder(l, id), [['alpha-1.0.0.bhmod', true]]);
 });
