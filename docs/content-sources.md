@@ -34,7 +34,7 @@ Minecraft-2-Modding-Support's `docs/content-index.md`.
 - A mod you disabled stays disabled after an update.
 - In Browse, a mod that came with the installation's pack has no update button of its own: it updates with its pack.
 
-**When the game version changes** (Edit, Install and replace, or the first Play on a new version), the launcher swaps catalog mods and the pack to the newest versions that fit, up or down, after showing what will change. **Match mods to this version** on the Mods page does the same on request. See the README.
+**When the game version changes** (Edit, Install and replace, or the first Play on a new version), the launcher swaps catalog mods and the pack to the newest versions that fit, up or down, after showing what will change. **Match mods to this version** on the Mods page does the same on request. **When a newer version comes out for the game version an installation already runs** (launcher 0.8.0 and newer), the launcher offers it in a pop-up, or takes it at the next Play when Settings → Updates says to update automatically; a new major version, a mod turned off or a pack held back always asks. See the README.
 
 ## Offline
 

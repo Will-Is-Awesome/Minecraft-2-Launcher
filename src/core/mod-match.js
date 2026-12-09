@@ -13,7 +13,8 @@
 // Where each mod came from, and which mods the launcher itself disabled, is kept in
 // <gameDir>/.launcher/mod-state.json:
 //   { "origins": { "<modId>": "catalog" | "file" }, "autoDisabled": ["<modId>"],
-//     "lastLaunchedVersion": "<game version id>" | null }
+//     "lastLaunchedVersion": "<game version id>" | null,
+//     "skippedUpdates": { "<modId or packId>": "<version>" | "on" } }   (0.8.0 and newer)
 // (Not .launcher/mods.json: that is the load order the launcher writes for the game
 // at every launch.)
 const fs = require('fs');
@@ -417,7 +418,60 @@ function describeModMatch(plan) {
   ];
 }
 
+// ---------- updates on the same game version ----------
+
+/**
+ * Whether a match plan made for the game version an installation already runs is an
+ * update to offer the player. Returns null when it is not (offline, empty, or nothing
+ * moves to a newer version and nothing is turned back on), else
+ *   { lines, risky, skipped, versions }
+ * lines: what the pop-up shows (describeModMatch without "installed from a file" notes);
+ * risky: it should never happen without asking (a new major version, a mod turned off,
+ *   a change to an older version, a pack held back by a mod installed from a file);
+ * versions: { id: version } it moves to (a mod turned back on: { id: 'on' }), what
+ *   skipping records; skipped: the player skipped every one of these versions before;
+ *   anySkipped: at least one of them (automatic updates then leave it to the pop-up).
+ * state: the installation's mod state (readModState).
+ */
+function updateOffer(plan, state) {
+  if (!plan || plan.offline || plan.empty) return null;
+  const newer = (c) => semver.valid(c.from) && semver.valid(c.to) && semver.gt(c.to, c.from, SEMVER_OPTS);
+  const ups = plan.changes.filter(newer);
+  if (!ups.length && !plan.enable.length) return null;
+  const versions = {};
+  for (const c of ups) versions[c.id] = c.to;
+  for (const e of plan.enable) versions[e.id] = 'on';
+  const skippedMap = (state && state.skippedUpdates && typeof state.skippedUpdates === 'object') ? state.skippedUpdates : {};
+  const skippedIds = Object.entries(versions).filter(([id, v]) => skippedMap[id] === v).map(([id]) => id);
+  const skipped = skippedIds.length === Object.keys(versions).length;
+  const anySkipped = skippedIds.length > 0;
+  const heldBack = plan.untouched.some((u) => u.kind === 'pack');
+  const risky = plan.majorChange || plan.disable.length > 0 || ups.length !== plan.changes.length || heldBack;
+  const lines = describeModMatch({ ...plan, untouched: plan.untouched.filter((u) => u.kind === 'pack') });
+  return { lines, risky, skipped, anySkipped, versions };
+}
+
+/** Remember that the player skipped these versions (updateOffer's `versions`). */
+function skipUpdates(gameDir, versions) {
+  return updateModState(gameDir, (s) => {
+    const prev = s.skippedUpdates && typeof s.skippedUpdates === 'object' && !Array.isArray(s.skippedUpdates) ? s.skippedUpdates : {};
+    s.skippedUpdates = { ...prev, ...versions };
+  });
+}
+
+/** Forget skipped versions of these ids (they were updated). */
+function clearSkippedUpdates(gameDir, ids) {
+  const s = readModState(gameDir);
+  if (!s.skippedUpdates || typeof s.skippedUpdates !== 'object' || !ids.some((id) => id in s.skippedUpdates)) return;
+  updateModState(gameDir, (st) => {
+    const next = { ...st.skippedUpdates };
+    for (const id of ids) delete next[id];
+    st.skippedUpdates = next;
+  });
+}
+
 module.exports = {
+  updateOffer, skipUpdates, clearSkippedUpdates,
   planModMatch, applyModMatch, describeModMatch, originOf,
   readModState, updateModState, recordOrigin, forgetMod, MOD_STATE_FILE, MAJOR_CHANGE_LINE,
 };

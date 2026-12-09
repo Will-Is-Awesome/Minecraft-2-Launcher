@@ -15,6 +15,7 @@ const METHODS = [
   'browseCatalog', 'installCatalogMod', 'updateCatalogMods', 'installCatalogModpack', 'openExternal',
   'launch', 'stopGame', 'runningGames',
   'checkGameUpdate', 'skipGameVersion', 'applyGameUpdate',
+  'checkModUpdates', 'applyModUpdates', 'skipModUpdates',
   'launcherUpdateState', 'checkLauncherUpdate', 'downloadLauncherUpdate', 'installLauncherUpdate',
   'openPath', 'pickFolder', 'pickManifestFile',
 ];

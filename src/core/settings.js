@@ -20,6 +20,9 @@ const DEFAULT_SETTINGS = Object.freeze({
   // When a new game version comes out: ask | keep (install it, keep older versions) |
   // replace (install it, remove older versions) | off (don't check).
   gameUpdates: 'ask',
+  // When a newer mod or modpack version fits an installation's game version: ask (a pop-up) |
+  // auto (update when the installation is played; risky updates still ask) | off (don't check).
+  modUpdates: 'ask',
   // A version the player chose not to install; they aren't asked about it again.
   skippedGameVersion: '',
   // Check GitHub for new launcher versions at startup.
@@ -30,6 +33,7 @@ const DEFAULT_SETTINGS = Object.freeze({
 
 const AFTER_LAUNCH = ['keep-open', 'minimize', 'close'];
 const GAME_UPDATES = ['ask', 'keep', 'replace', 'off'];
+const MOD_UPDATES = ['ask', 'auto', 'off'];
 
 // Sources must be https:// URLs or local files (http:// only for this computer, for testing).
 function checkSource(s, what) {
@@ -70,6 +74,7 @@ class Settings {
     }
     if (!AFTER_LAUNCH.includes(next.afterLaunch)) throw new Error('Invalid afterLaunch value');
     if (!GAME_UPDATES.includes(next.gameUpdates)) throw new Error('Invalid gameUpdates value');
+    if (!MOD_UPDATES.includes(next.modUpdates)) throw new Error('Invalid modUpdates value');
     next.contentSources = cleanSources(next.contentSources);
     next.manifestUrl = next.manifestUrl.trim();
     if (next.manifestUrl) checkSource(next.manifestUrl, 'the version source');

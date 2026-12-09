@@ -216,3 +216,5 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .update-plan { margin: 6px 0 10px 18px; padding: 0; font-size: 13px; }
 .update-plan li { margin: 3px 0; }
 .update-remember { margin-top: 10px; }
+.mod-update { margin: 10px 0; }
+.mod-update-name { margin: 0; }

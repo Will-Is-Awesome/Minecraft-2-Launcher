@@ -8,7 +8,7 @@ for (const [name, call] of Object.entries(bhIpc)) {
   bh[name] = name === 'on' ? call : async (...args) => {
     const r = await call(...args);
     if (r.ok) return r.value;
-    throw Object.assign(new Error(r.error.message), { code: r.error.code, issues: r.error.issues, plan: r.error.plan });
+    throw Object.assign(new Error(r.error.message), { code: r.error.code, issues: r.error.issues, plan: r.error.plan, offer: r.error.offer });
   };
 }
 
@@ -249,7 +249,8 @@ async function launchProfile(profileId, opts = {}) {
   renderPlay();
   try {
     await bh.selectProfile(profileId);
-    await bh.launch(profileId, opts);
+    const run = await bh.launch(profileId, opts);
+    if (run && run.modsUpdated && run.modsUpdated.length) toast(`Updated mods: ${run.modsUpdated.join('; ')}`);
     if (state.settings.openConsoleOnLaunch) showPage('console');
     else toast('Game starting…');
   } catch (err) {
@@ -258,6 +259,11 @@ async function launchProfile(profileId, opts = {}) {
       state.launching = false;
       // The lines shown go along: if the plan changed meanwhile, the player is asked again.
       if (go) return launchProfile(profileId, { ...opts, matchMods: 'apply', shownLines: err.plan.lines });
+    } else if (err.code === 'MOD_UPDATE' && err.offer) {
+      // Automatic mod updates: one that needs care is asked about, then the game starts either way.
+      state.launching = false;
+      await askModUpdates([err.offer]);
+      return launchProfile(profileId, { ...opts, modUpdates: 'asked' });
     } else if (err.code === 'MOD_ERRORS') {
       const pick = await choice('Mod problems', [
         'Some mods in this installation have problems:',
@@ -273,7 +279,7 @@ async function launchProfile(profileId, opts = {}) {
       if (pick === 'mods') { state.modsProfile = profileId; showPage('mods'); }
       if (pick === 'safe') return launchProfile(profileId, { safeMode: true });
       // A matchMods choice made for this launch carries over.
-      if (pick === 'force') return launchProfile(profileId, { ignoreModErrors: true, ...(opts.matchMods ? { matchMods: opts.matchMods, shownLines: opts.shownLines } : {}) });
+      if (pick === 'force') return launchProfile(profileId, { ignoreModErrors: true, modUpdates: 'asked', ...(opts.matchMods ? { matchMods: opts.matchMods, shownLines: opts.shownLines } : {}) });
     } else {
       toast(err.message, 'error');
     }
@@ -940,6 +946,7 @@ function renderSettings() {
   f.openConsoleOnLaunch.checked = s.openConsoleOnLaunch;
   f.contentSources.value = (s.contentSources || []).join('\n');
   f.gameUpdates.value = s.gameUpdates;
+  f.modUpdates.value = s.modUpdates || 'ask';
   f.checkLauncherUpdates.checked = s.checkLauncherUpdates;
   const i = state.info;
   $('#about-text').textContent = `Block Haven Launcher ${i.launcherVersion}${i.dev ? ' (development mode)' : ''} · ${i.platform}-${i.arch} · Data folder: ${i.home}`;
@@ -957,6 +964,7 @@ $('#settings-form').addEventListener('submit', async (e) => {
     openConsoleOnLaunch: f.openConsoleOnLaunch.checked,
     contentSources: f.contentSources.value.split('\n').map((x) => x.trim()).filter(Boolean),
     gameUpdates: f.gameUpdates.value,
+    modUpdates: f.modUpdates.value,
     checkLauncherUpdates: f.checkLauncherUpdates.checked,
   }));
   if (!saved) return;
@@ -1143,13 +1151,85 @@ async function checkGameUpdate({ force = false } = {}) {
   }
 }
 
+// Newer mod and pack versions for the game version an installation already runs.
+let modUpdateBusy = false;
+// "Not now": the same updates are not offered again until the launcher is next opened.
+let modUpdatesDismissed = null;
+const offerKey = (offers) => JSON.stringify(offers.map((o) => [o.profileId, o.lines]));
+async function askModUpdates(offers) {
+  const always = el('input', { type: 'checkbox' });
+  const body = [
+    el('p', {}, offers.length === 1 ? 'There are mod updates for this installation:' : 'There are mod updates for these installations:'),
+    ...offers.map((o) => el('div', { class: 'mod-update' },
+      el('p', { class: 'mod-update-name' }, el('b', {}, o.name), el('span', { class: 'muted small' }, ` · game ${o.versionId}`)),
+      el('ul', { class: 'match-lines' }, o.lines.map((line) =>
+        el('li', { class: /no longer has will be missing/.test(line) ? 'major' : '' }, line))))),
+    el('p', { class: 'small muted' }, 'Mods you added from a file are not changed.'),
+  ];
+  if (state.settings.modUpdates !== 'auto' && offers.some((o) => !o.risky)) {
+    body.push(el('label', { class: 'check update-remember' }, always, " Don't ask again, update automatically when I play (change it in Settings → Updates)"));
+  }
+  const pick = await choice('Mod updates', body, [
+    { label: 'Not now', value: 'cancel' },
+    { label: 'Skip these versions', value: 'skip' },
+    { label: 'Update', value: 'update', kind: 'primary' },
+  ]);
+  if (pick === 'cancel') { modUpdatesDismissed = offerKey(offers); return; }
+  if (pick === 'skip') {
+    await safe(() => bh.skipModUpdates(offers.map((o) => ({ profileId: o.profileId, versions: o.versions }))));
+    toast("You won't be asked about these versions again. Newer ones will be offered.");
+    return;
+  }
+  if (always.checked) {
+    const saved = await safe(() => bh.updateSettings({ modUpdates: 'auto' }));
+    if (saved) state.settings = saved;
+  }
+  const r = await safe(() => bh.applyModUpdates(offers.map((o) => ({ profileId: o.profileId, lines: o.lines }))));
+  if (!r) return;
+  for (const u of r.updated) toast(`Updated mods in "${u.name}".`);
+  for (const f of r.failed) toast(`Couldn't update mods in "${f.name}": ${f.error}`, 'error');
+  await loadProfiles().catch(() => {});
+  renderPlay();
+  if ($('#page-mods').classList.contains('active')) renderMods();
+  // The catalog changed since the pop-up was made: show what it would do now.
+  if (r.changed.length) await askModUpdates(r.changed);
+}
+
+/** Check for mod updates; force also checks when checks are off and shows skipped versions. Returns the offers. */
+async function checkModUpdates({ force = false } = {}) {
+  if (modUpdateBusy) return [];
+  if (!force && [...document.querySelectorAll('dialog')].some((d) => d.open)) return [];
+  modUpdateBusy = true;
+  try {
+    const offers = await bh.checkModUpdates({ force });
+    if (!offers.length) return offers;
+    if (!force && offerKey(offers) === modUpdatesDismissed) return [];
+    // The check can take a while (it fetches the catalog): don't take over a dialog that opened meanwhile.
+    if ([...document.querySelectorAll('dialog')].some((d) => d.open)) return force ? offers : [];
+    await askModUpdates(offers);
+    return offers;
+  } catch (err) {
+    if (force) toast(`Couldn't check for mod updates: ${err.message}`, 'error');
+    return [];
+  } finally {
+    modUpdateBusy = false;
+  }
+}
+
+// Game updates first, then mods, so two pop-ups never open at once.
+async function checkAllUpdates() {
+  await checkGameUpdate();
+  await checkModUpdates();
+}
+
 $('#settings-check-updates').addEventListener('click', async () => {
   const button = $('#settings-check-updates');
   button.disabled = true;
   try {
     launcherUpdate.dismissed = false;
     const [u, game] = await Promise.all([safe(() => bh.checkLauncherUpdate()), checkGameUpdate({ force: true })]);
-    if (u && u.status === 'none' && !game) toast('Everything is up to date.');
+    const mods = await checkModUpdates({ force: true });
+    if (u && u.status === 'none' && !game && !mods.length) toast('Everything is up to date.');
     if (u && u.status === 'available') showPage('play');
   } finally {
     button.disabled = false;
@@ -1180,7 +1260,7 @@ bh.on('game', async () => {
   renderPlay();
   launcherUpdate.state = await safe(() => bh.launcherUpdateState(), { quiet: true }) || null;
   renderLauncherUpdate();
-  // Ask about a new game version shortly after start, then every few hours.
-  setTimeout(() => checkGameUpdate(), 1500);
-  setInterval(() => checkGameUpdate(), 6 * 60 * 60 * 1000);
+  // Ask about a new game version and mod updates shortly after start, then every few hours.
+  setTimeout(() => checkAllUpdates(), 1500);
+  setInterval(() => checkAllUpdates(), 6 * 60 * 60 * 1000);
 })();

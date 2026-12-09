@@ -100,7 +100,7 @@ function handle(name, fn) {
     try {
       return { ok: true, value: await fn(...args) };
     } catch (err) {
-      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null, plan: withLines(err.plan) || null } };
+      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null, plan: withLines(err.plan) || null, offer: err.offer || null } };
     }
   });
 }
@@ -215,6 +215,14 @@ handle('checkGameUpdate', async (opts) => {
   return u;
 });
 handle('skipGameVersion', (id) => launcher.skipGameVersion(id));
+// The plan stays in the main process: the window gets the lines and sends back the ones it showed.
+const offerForWindow = ({ plan, ...o }) => o;
+handle('checkModUpdates', async (opts) => (await launcher.checkModUpdates(opts || {})).map(offerForWindow));
+handle('applyModUpdates', async (shown) => {
+  const r = await launcher.applyModUpdates(shown);
+  return { ...r, changed: r.changed.map(offerForWindow) };
+});
+handle('skipModUpdates', (offers) => launcher.skipModUpdates(offers));
 handle('applyGameUpdate', (id, mode, opts) => launcher.applyGameUpdate(id, mode, opts || {}));
 
 // The launcher's own updates.
