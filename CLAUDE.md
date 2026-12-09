@@ -32,11 +32,13 @@ npm start
 ## Layout
 
 - `src/core/launcher.js`: the facade the window calls. `mod-match.js`: picks the mod versions that
-  fit a game version (state in `<gameDir>/.launcher/mod-state.json`). `catalog.js`, `mods.js`,
+  fit a game version (state in `<gameDir>/.launcher/mod-state.json`), and `updateOffer` says when
+  that is an update to offer for the version an installation already runs (`checkModUpdates`). `catalog.js`, `mods.js`,
   `modpacks.js`, `versions.js`, `installer.js`, `launch.js`, `profiles.js`: what their names say.
 - `docs/`: the formats and the launch contract the game must follow.
 - `docs/superpowers/plans`: the 0.7 plan. Its design is in Blockhaven-Mods
-  (`docs/superpowers/specs/2026-12-08-mods-2.0-and-launcher-version-matching-design.md`).
+  (`docs/superpowers/specs/2026-12-08-mods-2.0-and-launcher-version-matching-design.md`). Also the
+  0.8 mod update offers plan, with its design in `docs/superpowers/specs`.
 
 ## Publishing
 

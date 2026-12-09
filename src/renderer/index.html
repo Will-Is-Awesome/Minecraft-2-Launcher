@@ -204,6 +204,14 @@
               </select>
             </label>
             <p class="hint">Only new releases are offered; install snapshots, betas and alphas from Versions. Replacing moves installations that use an older release to the new one and uninstalls the older releases. Snapshots, betas and alphas you installed are left alone. Worlds, settings and mods are kept. An installation whose mods don't work on the new version keeps its version.</p>
+            <label>When a newer mod or modpack version works with an installation's game version
+              <select name="modUpdates">
+                <option value="ask">Ask me first</option>
+                <option value="auto">Update automatically when I play</option>
+                <option value="off">Don't check for mod updates</option>
+              </select>
+            </label>
+            <p class="hint">Only mods and modpacks from Browse are updated; mods you added from a file are never changed. Updates that need care, like a new major version that can remove blocks and items from worlds, always ask first.</p>
             <label class="check"><input type="checkbox" name="checkLauncherUpdates"> Check for new launcher versions at startup</label>
             <div class="row">
               <button type="button" class="btn" id="settings-check-updates">Check for updates now</button>
