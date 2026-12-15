@@ -914,6 +914,26 @@ class Launcher extends EventEmitter {
   }
 
   // ---------- Servers ----------
+  /** The known servers for the window, latest first: no invite text, and whether its installation exists. */
+  serverList() {
+    return this.servers.list().map((s) => ({
+      fingerprint: s.fingerprint, name: s.name, address: s.address, last: s.last || null, added: s.added || null,
+      hasInvite: Boolean(s.invite), installed: Boolean(this.profiles.forServer(s.fingerprint)),
+    }));
+  }
+
+  /** Forget a server, and delete the installation kept for it (its game version stays installed). */
+  removeServer(fingerprint) {
+    const profile = this.profiles.forServer(fingerprint);
+    if (profile) {
+      if (this.runningGames().some((g) => g.profileId === profile.id)) throw new Error('The game is running on this server. Close it first.');
+      const dir = this.profiles.gameDirFor(profile);
+      this.profiles.remove(profile.id);
+      if (!profile.gameDir && dir.startsWith(this.paths.instances)) fs.rmSync(dir, { recursive: true, force: true });
+    }
+    this.servers.remove(fingerprint);
+  }
+
   /**
    * What playing on a known server takes, asked from the server itself:
    * { server, about, address, versionId, fileMods: [{ id, name, version }], needsConsent, plan }.

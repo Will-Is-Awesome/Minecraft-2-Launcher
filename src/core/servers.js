@@ -43,7 +43,8 @@ class Servers {
   read() {
     try {
       const list = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      return Array.isArray(list) ? list.filter(okEntry) : [];
+      // The game writes the address it connected to as a ws:// URL; here it is always host:port.
+      return Array.isArray(list) ? list.filter(okEntry).map((s) => ({ ...s, address: s.address.replace(/^wss?:\/\//, '') })) : [];
     } catch { return []; }
   }
 
@@ -74,6 +75,25 @@ class Servers {
       : { fingerprint: inv.fingerprint, name: inv.server || 'Server', address: inv.addresses[0], addresses: inv.addresses, invite: text.trim(), last: null, added: this.now() };
     this.write([entry, ...list.filter((s) => s.fingerprint !== inv.fingerprint)]);
     return entry;
+  }
+
+  /**
+   * A game asked to be started again in a server's setup (takeJoinRequest): make sure that server
+   * is in the list. Its invite adds it as pasting it would; without one (a server found on the
+   * wifi, or one the game knew) it is listed by its address. Returns the fingerprint, or null
+   * when the request cannot be trusted or says no address.
+   */
+  accept(request) {
+    if (!request || !FINGERPRINT.test(String(request.fingerprint))) return null;
+    if (this.get(request.fingerprint)) return request.fingerprint;
+    const inv = request.invite ? readInvite(request.invite) : null;
+    if (inv) {
+      if (inv.fingerprint !== request.fingerprint) return null;
+      try { this.addInvite(request.invite); return request.fingerprint; } catch { /* run out: by its address, below */ }
+    }
+    if (!request.address) return null;
+    this.write([{ fingerprint: request.fingerprint, name: 'Server', address: request.address, addresses: [request.address], last: null, added: this.now() }, ...this.read()]);
+    return request.fingerprint;
   }
 
   /** Change some fields of a known server (the file is read again first: the game may have written it). */

@@ -165,3 +165,20 @@ test('Play starts the game straight into the server; a game that asks to be rest
     assert.ok(plain.includes(`--launcher-dir=${l.paths.home}`) && !plain.some((a) => a.startsWith('--server-')));
   } finally { await srv.close(); }
 });
+
+test('the Servers page gets the list without invite secrets, and removing a server removes its installation', async () => {
+  const srv = await fakeServer([]);
+  try {
+    const l = newLauncher(null);
+    l.servers.addInvite(srv.invite);
+    assert.deepStrictEqual(l.serverList().map((s) => [s.name, s.address, s.hasInvite, s.installed, 'invite' in s]), [['Saturday Crew', '127.0.0.1:1', true, false, false]]);
+    const { profile } = await l.prepareServer(srv.fingerprint);
+    const dir = l.profiles.gameDirFor(profile);
+    fs.mkdirSync(path.join(dir, 'data'), { recursive: true }); // what a first run leaves
+    assert.strictEqual(l.serverList()[0].installed, true);
+    l.removeServer(srv.fingerprint);
+    assert.deepStrictEqual(l.serverList(), []);
+    assert.strictEqual(l.profiles.forServer(srv.fingerprint), null);
+    assert.strictEqual(fs.existsSync(dir), false);
+  } finally { await srv.close(); }
+});

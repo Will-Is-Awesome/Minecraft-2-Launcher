@@ -104,3 +104,29 @@ test('a server that is not the one the invite was for, or whose answer was chang
     } finally { bad.close(); }
   }
 });
+
+test('an address the game wrote as a ws:// URL is read as host:port', () => {
+  const paths = createPaths(tmp());
+  fs.writeFileSync(paths.serversFile, JSON.stringify([{ fingerprint: FP, name: 'S', address: 'ws://10.0.0.2:47474', last: 5 }]));
+  assert.strictEqual(new Servers(paths).get(FP).address, '10.0.0.2:47474');
+});
+
+test('a game\'s request to join puts the server in the list if it is not there', () => {
+  const paths = createPaths(tmp());
+  const s = new Servers(paths, { now: () => 1000 });
+  // With the invite the game was given: as if the player had pasted it.
+  assert.strictEqual(s.accept({ fingerprint: FP, address: '192.168.1.5:47474', invite: invite() }), FP);
+  assert.strictEqual(s.get(FP).name, 'Saturday Crew');
+  assert.ok(s.get(FP).invite);
+  // Known already: nothing changes (the invite it holds is not replaced by none).
+  assert.strictEqual(s.accept({ fingerprint: FP, address: '9.9.9.9:1', invite: null }), FP);
+  assert.strictEqual(s.get(FP).address, '192.168.1.5:47474');
+  // Not known and no invite (found on the wifi): listed by its address.
+  const other = 'bh-' + 'c'.repeat(26);
+  assert.strictEqual(s.accept({ fingerprint: other, address: '192.168.1.9:47474', invite: null }), other);
+  assert.deepStrictEqual(s.get(other), { fingerprint: other, name: 'Server', address: '192.168.1.9:47474', addresses: ['192.168.1.9:47474'], last: null, added: 1000 });
+  // An invite for another server than the one named is not trusted, and nothing without an address.
+  const third = 'bh-' + 'd'.repeat(26);
+  assert.strictEqual(s.accept({ fingerprint: third, address: null, invite: invite() }), null);
+  assert.strictEqual(s.get(third), null);
+});
