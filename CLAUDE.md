@@ -14,6 +14,9 @@ npm start
 
 - `test/real-catalogs.test.js` is skipped unless `BLOCKHAVEN_MODS_REPO` and
   `BLOCKHAVEN_MODPACKS_REPO` point at the `repository/` folders of checkouts of those repositories.
+- `xvfb-run -a node test/servers.electron.mjs [shots]` (by hand) drives the real launcher against a
+  real game server from the game checkout beside this one: invite, the host's own mod, Play, the
+  game joining.
 - The window (`src/renderer/app.js`) has no automated tests. Check window changes by driving it:
   Playwright `_electron.launch` with `--no-sandbox`, under `xvfb-run` on a headless machine, and
   look at screenshots.
@@ -35,6 +38,11 @@ npm start
   fit a game version (state in `<gameDir>/.launcher/mod-state.json`), and `updateOffer` says when
   that is an update to offer for the version an installation already runs (`checkModUpdates`). `catalog.js`, `mods.js`,
   `modpacks.js`, `versions.js`, `installer.js`, `launch.js`, `profiles.js`: what their names say.
+- Servers: `servers.js` (the list shared with the game, `<home>/servers.json`, and the game's
+  `join-request.json`), `server-about.js` (asks a server what it runs and checks its signature),
+  `server-mods.js` (which mods to fetch, from the catalog or the server). `Launcher.playServer`
+  keeps one hidden installation per server (`profile.hidden`, `profile.server`); hidden ones never
+  show in lists, are never selected and skip mod matching.
 - `docs/`: the formats and the launch contract the game must follow.
 - `docs/superpowers/plans`: the 0.7 plan. Its design is in Blockhaven-Mods
   (`docs/superpowers/specs/2026-12-08-mods-2.0-and-launcher-version-matching-design.md`). Also the

@@ -86,6 +86,15 @@ function checkLauncherUpdateInBackground() {
 
 launcher.on('progress', (p) => send('bh:progress', p));
 launcher.on('log', (p) => send('bh:log', p));
+// A game that could not join a server (another game version, other mods) asked to be started again
+// in that server's setup: the window shows its Servers page and plays it.
+launcher.on('joinRequest', (request) => {
+  const fingerprint = launcher.servers.accept(request);
+  if (!fingerprint) return;
+  if (win && win.isMinimized()) win.restore();
+  if (win) win.focus();
+  send('bh:joinRequest', { fingerprint });
+});
 launcher.on('game', (p) => {
   send('bh:game', p);
   if (p.state === 'exited' && win && win.isMinimized() && launcher.runningGames().length === 0) win.restore();
@@ -100,7 +109,7 @@ function handle(name, fn) {
     try {
       return { ok: true, value: await fn(...args) };
     } catch (err) {
-      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null, plan: withLines(err.plan) || null, offer: err.offer || null } };
+      return { ok: false, error: { message: err.message, code: err.code || null, issues: err.issues || null, plan: withLines(err.plan) || null, offer: err.offer || null, fileMods: err.fileMods || null, serverName: err.serverName || null } };
     }
   });
 }
@@ -207,6 +216,21 @@ handle('launch', async (profileId, opts) => {
   return { runId: result.runId, versionId: result.versionId, logFile: result.logFile };
 });
 handle('stopGame', (runId) => launcher.stop(runId));
+
+// Servers: the ones the player knows (shared with the game's Multiplayer screen), and Play, which
+// readies the server's own installation and starts the game straight into it.
+handle('listServers', () => launcher.serverList());
+handle('addServer', (inviteText) => launcher.servers.addInvite(inviteText).fingerprint);
+handle('removeServer', (fingerprint) => launcher.removeServer(fingerprint));
+handle('playServer', async (fingerprint, opts) => {
+  const r = await launcher.playServer(fingerprint, opts || {});
+  // The launcher stays (minimised if the player likes): it is what starts the game again if the
+  // server changes its game version or mods.
+  if (launcher.settings.get().afterLaunch !== 'keep-open' && win) win.minimize();
+  return r;
+});
+// A request a game left while no launcher was open to hear it (the launcher closed after starting it).
+handle('pendingJoinRequest', () => launcher.servers.accept(launcher.servers.takeJoinRequest({ maxAgeMs: 10 * 60 * 1000 })));
 
 // Game updates (the renderer asks the player what to do).
 handle('checkGameUpdate', async (opts) => {

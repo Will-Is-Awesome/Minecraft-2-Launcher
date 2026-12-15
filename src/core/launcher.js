@@ -918,7 +918,7 @@ class Launcher extends EventEmitter {
   serverList() {
     return this.servers.list().map((s) => ({
       fingerprint: s.fingerprint, name: s.name, address: s.address, last: s.last || null, added: s.added || null,
-      hasInvite: Boolean(s.invite), installed: Boolean(this.profiles.forServer(s.fingerprint)),
+      hasInvite: Boolean(s.invite), installed: Boolean(this.profiles.forServer(s.fingerprint)), profileId: s.profileId || null,
     }));
   }
 
