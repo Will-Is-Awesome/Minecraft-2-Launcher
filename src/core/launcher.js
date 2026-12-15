@@ -754,7 +754,13 @@ class Launcher extends EventEmitter {
    * (see modMatch.updateOffer) rejects with err.code 'MOD_UPDATE' and err.offer, unless
    * options.modUpdates is 'asked' (the player was shown it).
    */
-  async launch(profileId, { safeMode = false, ignoreModErrors = false, matchMods, shownLines = null, modUpdates } = {}) {
+  /**
+   * Everything a launch does before the game starts: the version resolved and installed, mods
+   * matched to it, the mods manifest written, the runtime present. Starts nothing. The Server app
+   * runs a server from what this returns. Rejects as launch does ('MOD_MATCH', 'MOD_UPDATE',
+   * 'MOD_ERRORS').
+   */
+  async prepare(profileId, { safeMode = false, ignoreModErrors = false, matchMods, shownLines = null, modUpdates } = {}) {
     if (matchMods !== undefined && matchMods !== 'apply') throw new Error(`Unknown matchMods: ${matchMods}`);
     const profile = this.profiles.get(profileId);
     const settings = this.settings.get();
@@ -852,6 +858,16 @@ class Launcher extends EventEmitter {
       await this.installer.ensureRuntimeFor(versionJson, { onProgress: (p) => this.emit('progress', { versionId, ...p }) });
       runtimeDir = this.paths.runtimeDir(local.runtime);
     }
+    return { profile, settings, versionId, versionJson, versionDir, gameDir, runtimeDir, modsManifest, recordVersion, modsUpdated, modsUpdateError };
+  }
+
+  /** Record that `versionId` was started in `gameDir` (mods are matched again when it changes). Returns whether it was written. */
+  recordLaunched(gameDir, versionId) {
+    return modMatch.updateModState(gameDir, (st) => { st.lastLaunchedVersion = versionId; });
+  }
+
+  async launch(profileId, { safeMode = false, ...options } = {}) {
+    const { profile, settings, versionId, versionJson, versionDir, gameDir, runtimeDir, modsManifest, recordVersion, modsUpdated, modsUpdateError } = await this.prepare(profileId, { safeMode, ...options });
     const plan = buildLaunchPlan({ versionJson, versionDir, runtimeDir, profile, gameDir, settings, modsManifest, safeMode, launcherVersion: this.launcherVersion });
     const runId = this.nextRunId++;
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -864,7 +880,7 @@ class Launcher extends EventEmitter {
     });
     if (recordVersion) {
       child.once('spawn', () => {
-        if (!modMatch.updateModState(gameDir, (st) => { st.lastLaunchedVersion = versionId; })) {
+        if (!this.recordLaunched(gameDir, versionId)) {
           this.emit('log', { runId, stream: 'launcher', text: `Could not record the launched version in ${modMatch.MOD_STATE_FILE(gameDir)}\n` });
         }
       });

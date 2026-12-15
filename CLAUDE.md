@@ -31,7 +31,7 @@ npm start
 
 ## Layout
 
-- `src/core/launcher.js`: the facade the window calls. `mod-match.js`: picks the mod versions that
+- `src/core/launcher.js`: the facade the window calls. `prepare` is a launch up to the point of starting the game; the Server app (Blockhaven-Multiplayer-Server) depends on this repository and uses `Launcher` with its own data folder, so keep `src/core` free of Electron and keep `prepare`, `recordLaunched` and the mods methods working for it. `mod-match.js`: picks the mod versions that
   fit a game version (state in `<gameDir>/.launcher/mod-state.json`), and `updateOffer` says when
   that is an update to offer for the version an installation already runs (`checkModUpdates`). `catalog.js`, `mods.js`,
   `modpacks.js`, `versions.js`, `installer.js`, `launch.js`, `profiles.js`: what their names say.
