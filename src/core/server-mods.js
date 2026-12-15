@@ -40,6 +40,7 @@ function planServerMods({ about, installed, inCatalog, allowed = new Set() }) {
     keep, enable, fetch, unsendable, fileMods,
     remove: installed.filter((i) => !used.has(i)),
     needsConsent: fileMods.some((m) => !allowed.has(m.sha256)),
+    unallowed: fileMods.filter((m) => !allowed.has(m.sha256)),
   };
 }
 

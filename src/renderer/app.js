@@ -339,7 +339,7 @@ async function removeServer(s) {
 }
 
 async function playServer(fingerprint, opts = {}) {
-  if (state.serverBusy && state.serverBusy !== fingerprint) return;
+  if (state.serverBusy) { toast('Another server is being made ready. Try again in a moment.'); return; }
   state.serverBusy = fingerprint;
   state.serverStatus = null;
   renderServers();
@@ -353,7 +353,8 @@ async function playServer(fingerprint, opts = {}) {
         `${err.serverName} runs mods that are not from the Blockhaven catalog. They come from the host's computer, and a mod can do anything the game can. Only allow them if you trust the host.`,
         el('ul', {}, err.fileMods.map((m) => el('li', {}, `${m.name} ${m.version}`))),
       ], [{ label: 'Cancel', value: 'cancel' }, { label: 'Allow and play', value: 'ok', kind: 'primary' }]);
-      if (pick === 'ok') { state.serverBusy = null; return playServer(fingerprint, { ...opts, allowFileMods: true }); }
+      // The yes is for the files shown here, by their hashes.
+      if (pick === 'ok') { state.serverBusy = null; return playServer(fingerprint, { ...opts, allowFileMods: [...(opts.allowFileMods || []), ...err.fileMods.map((m) => m.sha256)] }); }
     } else toast(err.message, 'error');
   } finally {
     state.serverBusy = null;

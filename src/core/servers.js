@@ -10,6 +10,8 @@ const path = require('path');
 const PREFIX = 'bh-invite:';
 const FINGERPRINT = /^bh-[a-z2-7]{26}$/;
 const MAX_SERVERS = 50;
+// host:port and nothing else (the game's rule, desktop/launch-args.js there): it becomes part of a URL.
+const ADDRESS = /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):\d{1,5}$/;
 
 /** The invite in a piece of text (the game's rules, src/net/invite.js there), or null. */
 function readInvite(text) {
@@ -24,7 +26,7 @@ function readInvite(text) {
   const { server, addresses, fingerprint, secret, expires } = o;
   if (typeof server !== 'string' || server.length > 100) return null;
   if (!Array.isArray(addresses) || !addresses.length || addresses.length > 8
-    || !addresses.every((a) => typeof a === 'string' && a.length > 0 && a.length < 200)) return null;
+    || !addresses.every((a) => typeof a === 'string' && a.length < 200 && ADDRESS.test(a))) return null;
   if (typeof fingerprint !== 'string' || !FINGERPRINT.test(fingerprint)) return null;
   if (typeof secret !== 'string' || !/^[A-Za-z0-9_-]{8,64}$/.test(secret)) return null;
   if (typeof expires !== 'number' || !Number.isFinite(expires)) return null;
@@ -51,7 +53,8 @@ class Servers {
   write(list) {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(list.slice(0, MAX_SERVERS)));
+    // Only for this user: an invite not yet used is in here.
+    fs.writeFileSync(tmp, JSON.stringify(list.slice(0, MAX_SERVERS)), { mode: 0o600 });
     fs.renameSync(tmp, this.file);
   }
 
@@ -91,7 +94,7 @@ class Servers {
       if (inv.fingerprint !== request.fingerprint) return null;
       try { this.addInvite(request.invite); return request.fingerprint; } catch { /* run out: by its address, below */ }
     }
-    if (!request.address) return null;
+    if (!request.address || !ADDRESS.test(request.address)) return null;
     this.write([{ fingerprint: request.fingerprint, name: 'Server', address: request.address, addresses: [request.address], last: null, added: this.now() }, ...this.read()]);
     return request.fingerprint;
   }
@@ -126,4 +129,4 @@ class Servers {
   }
 }
 
-module.exports = { Servers, readInvite, FINGERPRINT };
+module.exports = { Servers, readInvite, FINGERPRINT, ADDRESS };

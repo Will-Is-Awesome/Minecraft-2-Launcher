@@ -53,6 +53,9 @@ async function fakeServer(mods, { version = '2.6.0', serve = (m) => fs.readFileS
   return { state, address, fingerprint, invite, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(r); }) };
 }
 
+/** The hashes of the host's own files a server lists now: what a player who said yes was shown. */
+const shown = async (l, fp) => (await l.serverPlan(fp)).plan.fileMods.map((m) => m.sha256);
+
 function newLauncher(catalog) {
   const l = new Launcher({ home: tmpDir(), launcherVersion: '0.9.0' });
   l.settings.update({ manifestUrl: manifestPath, playerName: 'Tester', contentSources: catalog ? [catalog] : [] });
@@ -78,7 +81,7 @@ test('a server\'s installation gets exactly its mods: catalog ones quietly, the 
     assert.strictEqual(l.profiles.forServer(srv.fingerprint), null, 'nothing was made before the answer');
     assert.ok(!srv.state.hits.some((h) => h.startsWith('/mods/')), 'nothing was fetched before the answer');
 
-    const ready = await l.prepareServer(srv.fingerprint, { allowFileMods: true });
+    const ready = await l.prepareServer(srv.fingerprint, { allowFileMods: [sha256(fs.readFileSync(own))] });
     assert.deepStrictEqual(modFiles(l, srv.fingerprint), ['brass-1.0.0.bhmod', 'homemade-0.1.0.bhmod']);
     assert.deepStrictEqual(srv.state.hits.filter((h) => h.startsWith('/mods/')), ['/mods/homemade'], 'the catalog mod came from the catalog');
     const profile = l.profiles.forServer(srv.fingerprint);
@@ -112,19 +115,19 @@ test('a server that sends other bytes than it said, or a mod nobody can send, ch
   try {
     const l2 = newLauncher(null);
     l2.servers.addInvite(lying.invite);
-    await assert.rejects(l2.prepareServer(lying.fingerprint, { allowFileMods: true }), /SECOND from the server is not the file it said/);
+    await assert.rejects(l2.prepareServer(lying.fingerprint, { allowFileMods: await shown(l2, lying.fingerprint) }), /SECOND from the server is not the file it said/);
     assert.strictEqual(l2.profiles.forServer(lying.fingerprint), null);
     // Named as another mod than it is.
     const wrong = await fakeServer([{ ...mod('pretend'), file: other }]);
     try {
       l2.servers.addInvite(wrong.invite);
-      await assert.rejects(l2.prepareServer(wrong.fingerprint, { allowFileMods: true }), /PRETEND from the server is not the mod it said/);
+      await assert.rejects(l2.prepareServer(wrong.fingerprint, { allowFileMods: await shown(l2, wrong.fingerprint) }), /PRETEND from the server is not the mod it said/);
     } finally { await wrong.close(); }
     // A mod the server has only as a folder and no catalog has.
     const folder = await fakeServer([{ ...mod('loose'), file: null }]);
     try {
       l2.servers.addInvite(folder.invite);
-      await assert.rejects(l2.prepareServer(folder.fingerprint, { allowFileMods: true }), /LOOSE 1\.0\.0.*cannot be sent/);
+      await assert.rejects(l2.prepareServer(folder.fingerprint, { allowFileMods: await shown(l2, folder.fingerprint) }), /LOOSE 1\.0\.0.*cannot be sent/);
     } finally { await folder.close(); }
     // A game version this launcher's list does not have.
     const future = await fakeServer([], { version: '7.0.0' });
@@ -180,5 +183,61 @@ test('the Servers page gets the list without invite secrets, and removing a serv
     assert.deepStrictEqual(l.serverList(), []);
     assert.strictEqual(l.profiles.forServer(srv.fingerprint), null);
     assert.strictEqual(fs.existsSync(dir), false);
+  } finally { await srv.close(); }
+});
+
+test('a yes covers only the host\'s files that were shown: a mod the server adds afterwards is asked about', async () => {
+  const one = writeMod(tmpDir(), mod('homemade', '0.1.0')), two = writeMod(tmpDir(), mod('sneaky', '0.1.0'));
+  const srv = await fakeServer([{ ...mod('homemade', '0.1.0'), file: one }]);
+  try {
+    const l = newLauncher(null);
+    l.servers.addInvite(srv.invite);
+    const asked = await l.prepareServer(srv.fingerprint).catch((e) => e);
+    assert.strictEqual(asked.code, 'SERVER_MODS');
+    assert.deepStrictEqual(asked.fileMods.map((m) => [m.id, m.sha256]), [['homemade', sha256(fs.readFileSync(one))]]);
+    // Between the question and the yes, the server lists one more.
+    srv.state.mods.push({ ...mod('sneaky', '0.1.0'), file: two });
+    const again = await l.prepareServer(srv.fingerprint, { allowFileMods: asked.fileMods.map((m) => m.sha256) }).catch((e) => e);
+    assert.strictEqual(again.code, 'SERVER_MODS');
+    assert.deepStrictEqual(again.fileMods.map((m) => m.id), ['sneaky'], 'only the one not yet allowed is asked about');
+    assert.strictEqual(l.profiles.forServer(srv.fingerprint), null, 'nothing was installed');
+    assert.ok(!(l.servers.get(srv.fingerprint).allowedMods || []).length, 'nothing was remembered as allowed');
+    await l.prepareServer(srv.fingerprint, { allowFileMods: [...asked.fileMods, ...again.fileMods].map((m) => m.sha256) });
+    assert.deepStrictEqual(modFiles(l, srv.fingerprint), ['homemade-0.1.0.bhmod', 'sneaky-0.1.0.bhmod']);
+  } finally { await srv.close(); }
+});
+
+test('Play pressed twice gets one installation and one game', async () => {
+  const own = writeMod(tmpDir(), mod('homemade', '0.1.0'));
+  const srv = await fakeServer([{ ...mod('homemade', '0.1.0'), file: own }]);
+  try {
+    const l = newLauncher(null);
+    l.servers.addInvite(srv.invite);
+    const allow = [sha256(fs.readFileSync(own))];
+    const exited = new Promise((resolve) => l.on('game', (e) => { if (e.state === 'exited') resolve(); }));
+    const [a, b] = await Promise.all([l.playServer(srv.fingerprint, { allowFileMods: allow }), l.playServer(srv.fingerprint, { allowFileMods: allow })]);
+    assert.strictEqual(a.runId, b.runId);
+    assert.strictEqual(l.profiles.all().filter((p) => p.hidden).length, 1);
+    assert.deepStrictEqual(modFiles(l, srv.fingerprint), ['homemade-0.1.0.bhmod']);
+    await exited;
+    // Once that is done, Play works again.
+    const c = await l.playServer(srv.fingerprint);
+    assert.notStrictEqual(c.runId, a.runId);
+    await new Promise((resolve) => l.on('game', (e) => { if (e.runId === c.runId && e.state === 'exited') resolve(); }));
+  } finally { await srv.close(); }
+});
+
+test('the invite is not written to the console or the log when the game starts', async () => {
+  const srv = await fakeServer([]);
+  try {
+    const l = newLauncher(null);
+    l.servers.addInvite(srv.invite);
+    let launcherLines = '';
+    l.on('log', (e) => { if (e.stream === 'launcher') launcherLines += e.text; });
+    const r = await l.playServer(srv.fingerprint);
+    await new Promise((resolve) => l.on('game', (e) => { if (e.runId === r.runId && e.state === 'exited') resolve(); }));
+    assert.match(launcherLines, /--server-fingerprint=/);
+    assert.ok(!launcherLines.includes(srv.invite), 'the invite text');
+    assert.match(launcherLines, /--server-invite=\(hidden\)/);
   } finally { await srv.close(); }
 });

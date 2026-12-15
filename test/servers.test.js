@@ -130,3 +130,29 @@ test('a game\'s request to join puts the server in the list if it is not there',
   assert.strictEqual(s.accept({ fingerprint: third, address: null, invite: invite() }), null);
   assert.strictEqual(s.get(third), null);
 });
+
+test('another server at an earlier address does not hide the right one at a later address', async () => {
+  const other = await fakeServer(), right = await fakeServer(), junk = await fakeServer({ lie: 'junk' });
+  try {
+    const r = await fetchAbout({ addresses: [other.address, junk.address, right.address], fingerprint: right.fingerprint });
+    assert.strictEqual(r.address, right.address);
+    // With no right one anywhere, the reason is the wrong server's, not "could not reach".
+    await assert.rejects(fetchAbout({ addresses: ['127.0.0.1:1', other.address], fingerprint: right.fingerprint, timeoutMs: 500 }), /This is not the server the invite was for/);
+  } finally { other.close(); right.close(); junk.close(); }
+});
+
+test('an invite whose addresses are anything but host:port is not an invite', () => {
+  for (const a of ['192.168.1.1/cgi-bin/reboot?x=#', 'user@host:80', 'host', 'http://host:80', 'host:80/x', 'host:999999', ' host:80']) {
+    assert.strictEqual(readInvite(invite({ addresses: ['192.168.1.5:47474', a] })), null, a);
+  }
+  assert.ok(readInvite(invite({ addresses: ['[fd7a:115c::1]:47474', 'sam-pc.tail1234.ts.net:47474'] })));
+  // A request from a game is held to the same rule.
+  const s = new Servers(createPaths(tmp()));
+  assert.strictEqual(s.accept({ fingerprint: FP, address: '10.0.0.1/admin?x=', invite: null }), null);
+});
+
+test('the servers file, which holds unused invites, is readable only by this user', { skip: process.platform === 'win32' }, () => {
+  const paths = createPaths(tmp());
+  new Servers(paths).addInvite(invite());
+  assert.strictEqual(fs.statSync(paths.serversFile).mode & 0o077, 0);
+});

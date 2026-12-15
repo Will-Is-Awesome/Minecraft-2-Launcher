@@ -4,6 +4,7 @@
 // server's identity key (Ed25519). The key must be the one the invite named (its fingerprint), so
 // an impostor at the same address is not believed. See the game's src/server/about.js.
 const crypto = require('crypto');
+const { ADDRESS } = require('./servers');
 
 const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
 /** The fingerprint text of a server's public key (base64 of the raw key): 'bh-' and 26 letters, as the game makes it. */
@@ -46,11 +47,14 @@ function verifyAbout(answer, { fingerprint, nonce }) {
 
 /**
  * Ask the server at the first of `addresses` ('host:port') that answers. Returns { about, address }.
- * Throws "Could not reach <name>" when none answers; a server that answers wrongly is not skipped
- * for the next address: its reason is thrown (it is the one at the address the invite named).
+ * Throws "Could not reach <name>" when none answers. Something that answers wrongly (not this
+ * server's key, not a server) is passed over for the next address; its reason is thrown only when
+ * no address has the server.
  */
 async function fetchAbout({ addresses, fingerprint, name = 'the server', fetchImpl = fetch, timeoutMs = 4000 } = {}) {
+  let wrong = null;
   for (const address of addresses || []) {
+    if (!ADDRESS.test(address)) continue;
     const nonce = crypto.randomBytes(16).toString('hex');
     let answer;
     try {
@@ -58,9 +62,13 @@ async function fetchAbout({ addresses, fingerprint, name = 'the server', fetchIm
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       answer = await res.text();
     } catch { continue; }
-    try { answer = JSON.parse(answer); } catch { throw new Error(`${NOT_A_SERVER}.`); }
-    try { return { about: verifyAbout(answer, { fingerprint, nonce }), address }; } catch (err) { throw new Error(`${err.message}.`, { cause: err }); }
+    // Something else answers there (another server on this network, a router's page): the invite's
+    // other addresses are still tried, and nothing it said is believed.
+    try { return { about: verifyAbout(JSON.parse(answer), { fingerprint, nonce }), address }; } catch (err) {
+      wrong = wrong || new Error(`${err instanceof SyntaxError ? NOT_A_SERVER : err.message}.`, { cause: err });
+    }
   }
+  if (wrong) throw wrong;
   throw new Error(`Could not reach ${name}. Check that it is running and that you are on the same network, Tailscale, or its port is open.`);
 }
 

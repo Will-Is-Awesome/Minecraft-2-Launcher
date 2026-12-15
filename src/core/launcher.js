@@ -895,7 +895,7 @@ class Launcher extends EventEmitter {
     this.profiles.touch(profileId);
     if (modsUpdated) this.emit('log', { runId, stream: 'launcher', text: `Updated mods:\n${modsUpdated.map((l) => `  ${l}`).join('\n')}\n` });
     if (modsUpdateError) this.emit('log', { runId, stream: 'launcher', text: `Could not update mods: ${modsUpdateError}\n` });
-    this.emit('log', { runId, stream: 'launcher', text: `Starting ${versionId} for "${profile.name}"\n> ${plan.command} ${plan.args.join(' ')}\n` });
+    this.emit('log', { runId, stream: 'launcher', text: `Starting ${versionId} for "${profile.name}"\n> ${plan.command} ${plan.args.map((a) => (a.startsWith('--server-invite=') ? '--server-invite=(hidden)' : a)).join(' ')}\n` });
     this.emit('game', { runId, profileId, versionId, state: 'running' });
     const finish = (code, errMsg) => {
       if (!this.running.has(runId)) return;
@@ -965,19 +965,35 @@ class Launcher extends EventEmitter {
   /**
    * Ready the installation kept for a server: its game version and exactly its mods. Rejects with
    * code 'SERVER_MODS' (err.fileMods, err.serverName) when the host's own mod files need the
-   * player's yes first; call again with allowFileMods. Nothing changes until every file is here
+   * player's yes first; call again with allowFileMods: [the sha256 of each file shown]. Nothing changes until every file is here
    * and is the file the server said. Returns { profile, about, address, server }.
    */
-  async prepareServer(fingerprint, { allowFileMods = false } = {}) {
+  prepareServer(fingerprint, opts = {}) {
+    return this._oneAtATime(`prepare:${fingerprint}`, () => this._prepareServer(fingerprint, opts));
+  }
+
+  /** One run of `fn` per key at a time: a second call while it runs gets the first one's result. */
+  _oneAtATime(key, fn) {
+    this._inFlight = this._inFlight || new Map();
+    if (this._inFlight.has(key)) return this._inFlight.get(key);
+    const p = (async () => fn())().finally(() => this._inFlight.delete(key));
+    this._inFlight.set(key, p);
+    return p;
+  }
+
+  async _prepareServer(fingerprint, { allowFileMods = [] } = {}) {
     const { server, about, address, plan } = await this.serverPlan(fingerprint);
+    // A yes is for the files that were shown, by their hashes: one the server lists only now is asked about.
+    const said = new Set(Array.isArray(allowFileMods) ? allowFileMods : []);
+    const ask = plan.unallowed.filter((m) => !said.has(m.sha256));
     if (plan.unsendable.length) {
       const m = plan.unsendable[0];
       throw new Error(`${m.name} ${m.version} is on the server as a folder, not a mod file, so it cannot be sent to you. Ask the host to add it as a .bhmod file.`);
     }
-    if (plan.needsConsent && !allowFileMods) {
-      const err = new Error(`These mods are not from the Blockhaven catalog and come from ${server.name}. Only allow them if you trust the host.\n${plan.fileMods.map((m) => `- ${m.name} ${m.version}`).join('\n')}`);
+    if (ask.length) {
+      const err = new Error(`These mods are not from the Blockhaven catalog and come from ${server.name}. Only allow them if you trust the host.\n${ask.map((m) => `- ${m.name} ${m.version}`).join('\n')}`);
       err.code = 'SERVER_MODS';
-      err.fileMods = plan.fileMods.map(({ id, name, version }) => ({ id, name, version }));
+      err.fileMods = ask.map(({ id, name, version, sha256 }) => ({ id, name, version, sha256 }));
       err.serverName = server.name;
       throw err;
     }
@@ -1011,7 +1027,11 @@ class Launcher extends EventEmitter {
   }
 
   /** Play on a known server: ready its installation, then start the game straight into it. */
-  async playServer(fingerprint, { allowFileMods = false } = {}) {
+  playServer(fingerprint, opts = {}) {
+    return this._oneAtATime(`play:${fingerprint}`, () => this._playServer(fingerprint, opts));
+  }
+
+  async _playServer(fingerprint, { allowFileMods = [] } = {}) {
     const { profile, address, server, about } = await this.prepareServer(fingerprint, { allowFileMods });
     const r = await this.launch(profile.id, { server: { address, fingerprint, invite: server.invite || null } });
     return { runId: r.runId, versionId: r.versionId, logFile: r.logFile, profileId: profile.id, serverName: server.name, mods: about.mods.length };
