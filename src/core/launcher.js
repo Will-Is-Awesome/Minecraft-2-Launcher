@@ -6,6 +6,7 @@
 //   'progress' { versionId, phase, received, total }
 //   'log'      { runId, stream, text }
 //   'game'     { runId, profileId, versionId, state: 'running'|'exited', code }
+const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
 const { createPaths } = require('./paths');
@@ -14,10 +15,13 @@ const { Profiles } = require('./profiles');
 const { Versions, compareVersions } = require('./versions');
 const { Installer } = require('./installer');
 const semver = require('semver');
-const { Mods } = require('./mods');
+const { Mods, readManifestFrom } = require('./mods');
 const { Modpacks, readPack, packSummary } = require('./modpacks');
 const { Catalog, bestVersion } = require('./catalog');
 const { buildLaunchPlan, startGame } = require('./launch');
+const { Servers } = require('./servers');
+const { fetchAbout } = require('./server-about');
+const serverMods = require('./server-mods');
 const modMatch = require('./mod-match');
 
 class Launcher extends EventEmitter {
@@ -27,6 +31,7 @@ class Launcher extends EventEmitter {
     this.paths = createPaths(home);
     this.settings = new Settings(this.paths);
     this.profiles = new Profiles(this.paths);
+    this.servers = new Servers(this.paths);
     this.versions = new Versions(this.paths, this.settings);
     this.installer = new Installer(this.paths, this.versions, launcherVersion);
     this.mods = new Mods();
@@ -779,7 +784,8 @@ class Launcher extends EventEmitter {
     let recordVersion = false;
     let modsUpdated = null;
     let modsUpdateError = null;
-    if (!safeMode && profile.modsEnabled) {
+    // An installation kept for a server holds exactly the server's mods (playServer): never matched.
+    if (!safeMode && profile.modsEnabled && !profile.hidden) {
       const last = modMatch.readModState(gameDir).lastLaunchedVersion;
       const changed = last === null ? this.mods.list(gameDir).length > 0 : last !== versionId;
       recordVersion = true;
@@ -866,9 +872,9 @@ class Launcher extends EventEmitter {
     return modMatch.updateModState(gameDir, (st) => { st.lastLaunchedVersion = versionId; });
   }
 
-  async launch(profileId, { safeMode = false, ...options } = {}) {
+  async launch(profileId, { safeMode = false, server = null, ...options } = {}) {
     const { profile, settings, versionId, versionJson, versionDir, gameDir, runtimeDir, modsManifest, recordVersion, modsUpdated, modsUpdateError } = await this.prepare(profileId, { safeMode, ...options });
-    const plan = buildLaunchPlan({ versionJson, versionDir, runtimeDir, profile, gameDir, settings, modsManifest, safeMode, launcherVersion: this.launcherVersion });
+    const plan = buildLaunchPlan({ versionJson, versionDir, runtimeDir, profile, gameDir, settings, modsManifest, safeMode, launcherVersion: this.launcherVersion, launcherDir: this.paths.home, server });
     const runId = this.nextRunId++;
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const logFile = path.join(this.paths.logs, `${stamp}-${profile.id}.log`);
@@ -897,10 +903,98 @@ class Launcher extends EventEmitter {
       if (errMsg) this.emit('log', { runId, stream: 'launcher', text: `Failed to start: ${errMsg}\n` });
       this.emit('log', { runId, stream: 'launcher', text: `Game exited with code ${code}\n` });
       this.emit('game', { runId, profileId, versionId, state: 'exited', code });
+      // A game that wants to be started again in a server's setup left a request on its way out.
+      let request = null;
+      try { request = this.servers.takeJoinRequest(); } catch { request = null; }
+      if (request) this.emit('joinRequest', request);
     };
     child.on('error', (err) => finish(-1, err.message));
     child.on('exit', (code) => finish(code));
     return { runId, versionId, logFile, plan, detached, modsUpdated };
+  }
+
+  // ---------- Servers ----------
+  /**
+   * What playing on a known server takes, asked from the server itself:
+   * { server, about, address, versionId, fileMods: [{ id, name, version }], needsConsent, plan }.
+   * fileMods are mods no Blockhaven catalog has as that file (the host added them from a file).
+   */
+  async serverPlan(fingerprint) {
+    const server = this.servers.get(fingerprint);
+    if (!server) throw new Error('That server is not in the list any more.');
+    const addresses = [...new Set([server.address, ...(Array.isArray(server.addresses) ? server.addresses : [])].filter((a) => typeof a === 'string' && a))];
+    const { about, address } = await fetchAbout({ addresses, fingerprint, name: server.name });
+    if (!this.versions.cachedManifest() && this.versions.manifestUrl()) await this.versions.refresh();
+    let manifest = this.versions.cachedManifest();
+    const has = () => Boolean(manifest && manifest.versions.some((v) => v.id === about.version)) || this.installer.isInstalled(about.version);
+    if (!has()) { try { manifest = (await this.versions.refresh()).manifest; } catch { /* offline: as cached */ } }
+    if (!has()) throw new Error(`This server runs Blockhaven ${about.version}, which this launcher cannot get.`);
+    let catalogOk = true;
+    try { await this.catalog.get(); } catch { catalogOk = false; }
+    const inCatalog = (id, version, sha) => {
+      if (!catalogOk || !sha) return null;
+      const entry = this.catalog.mod(id);
+      return (entry && entry.versions.find((v) => v.version === version && v.sha256 === sha)) || null;
+    };
+    const profile = this.profiles.forServer(fingerprint);
+    const installed = profile ? await serverMods.installedWithHashes(this.mods, this.profiles.gameDirFor(profile)) : [];
+    const plan = serverMods.planServerMods({ about, installed, inCatalog, allowed: new Set(Array.isArray(server.allowedMods) ? server.allowedMods : []) });
+    return { server, about, address, versionId: about.version, fileMods: plan.fileMods.map(({ id, name, version }) => ({ id, name, version })), needsConsent: plan.needsConsent, plan };
+  }
+
+  /**
+   * Ready the installation kept for a server: its game version and exactly its mods. Rejects with
+   * code 'SERVER_MODS' (err.fileMods, err.serverName) when the host's own mod files need the
+   * player's yes first; call again with allowFileMods. Nothing changes until every file is here
+   * and is the file the server said. Returns { profile, about, address, server }.
+   */
+  async prepareServer(fingerprint, { allowFileMods = false } = {}) {
+    const { server, about, address, plan } = await this.serverPlan(fingerprint);
+    if (plan.unsendable.length) {
+      const m = plan.unsendable[0];
+      throw new Error(`${m.name} ${m.version} is on the server as a folder, not a mod file, so it cannot be sent to you. Ask the host to add it as a .bhmod file.`);
+    }
+    if (plan.needsConsent && !allowFileMods) {
+      const err = new Error(`These mods are not from the Blockhaven catalog and come from ${server.name}. Only allow them if you trust the host.\n${plan.fileMods.map((m) => `- ${m.name} ${m.version}`).join('\n')}`);
+      err.code = 'SERVER_MODS';
+      err.fileMods = plan.fileMods.map(({ id, name, version }) => ({ id, name, version }));
+      err.serverName = server.name;
+      throw err;
+    }
+    // Every file first, checked, in a folder of its own.
+    const staging = path.join(this.paths.downloads, 'servers', fingerprint);
+    fs.rmSync(staging, { recursive: true, force: true });
+    const files = [];
+    try {
+      for (const m of plan.fetch) {
+        const file = m.catalog
+          ? await this.catalog.download(m.catalog, 'mod')
+          : await serverMods.fetchFromServer(address, m, path.join(staging, `${m.id}-${m.sha256.slice(0, 12)}.bhmod`));
+        let manifest;
+        try { manifest = readManifestFrom(file); } catch { manifest = null; }
+        if (!manifest || manifest.id !== m.id || manifest.version !== m.version) throw new Error(`${m.name} from the server is not the mod it said it was. Nothing was changed.`);
+        files.push(file);
+      }
+      const profile = this.profiles.forServer(fingerprint)
+        || this.profiles.create({ name: `Server: ${server.name}`.slice(0, 48), version: about.version, hidden: true, server: fingerprint, modsEnabled: true });
+      if (profile.version !== about.version) this.profiles.update(profile.id, { version: about.version });
+      const gameDir = this.profiles.gameDirFor(profile);
+      for (const m of plan.remove) this.mods.remove(gameDir, m.file, m.enabled);
+      for (const m of plan.enable) this.mods.setEnabled(gameDir, m.file, true);
+      for (const file of files) this.mods.install(gameDir, file);
+      const allowed = new Set([...(Array.isArray(server.allowedMods) ? server.allowedMods : []), ...plan.fileMods.map((m) => m.sha256)]);
+      const entry = this.servers.update(fingerprint, { profileId: profile.id, address, allowedMods: [...allowed].slice(-200) });
+      return { profile: this.profiles.get(profile.id), about, address, server: entry };
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+  }
+
+  /** Play on a known server: ready its installation, then start the game straight into it. */
+  async playServer(fingerprint, { allowFileMods = false } = {}) {
+    const { profile, address, server, about } = await this.prepareServer(fingerprint, { allowFileMods });
+    const r = await this.launch(profile.id, { server: { address, fingerprint, invite: server.invite || null } });
+    return { runId: r.runId, versionId: r.versionId, logFile: r.logFile, profileId: profile.id, serverName: server.name, mods: about.mods.length };
   }
 
   stop(runId) {
