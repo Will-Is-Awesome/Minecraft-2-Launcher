@@ -11,6 +11,11 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const semver = require('semver');
+
+// Game 2.6 is the first that plays on servers: it reads --launcher-dir (where the player's key and
+// server list are) and --server-address/-fingerprint/-invite. Older games are not sent them.
+const knowsServers = (id) => Boolean(semver.valid(id)) && semver.gte(id, '2.6.0-0');
 
 const DEFAULT_ARGUMENTS = [
   '--game-version', '${version_id}',
@@ -92,7 +97,7 @@ function inside(dir, rel, what) {
  * versions installed on one (versionJson.localInstall.mode === 'runtime'); the
  * game is then started as `<runtime executable> <version folder>/<app> <arguments>`.
  */
-function buildLaunchPlan({ versionJson, versionDir, runtimeDir, profile, gameDir, settings, modsManifest, safeMode, launcherVersion }) {
+function buildLaunchPlan({ versionJson, versionDir, runtimeDir, profile, gameDir, settings, modsManifest, safeMode, launcherVersion, launcherDir = null, server = null }) {
   const launch = versionJson.launch;
   const vars = {
     version_id: versionJson.id,
@@ -108,6 +113,7 @@ function buildLaunchPlan({ versionJson, versionDir, runtimeDir, profile, gameDir
     launcher_name: 'blockhaven-launcher',
     launcher_version: launcherVersion,
     mod_api: versionJson.modApi || '',
+    launcher_dir: launcherDir || '',
   };
   const flags = {
     fullscreen: profile.resolution.fullscreen,
@@ -127,6 +133,15 @@ function buildLaunchPlan({ versionJson, versionDir, runtimeDir, profile, gameDir
     args.push(path.resolve(versionDir, launch.script));
   }
   args.push(...expandArguments(launch.arguments || DEFAULT_ARGUMENTS, vars, flags));
+  // server: { address: 'host:port', fingerprint, invite | null } starts the game straight into it.
+  if (server && !knowsServers(versionJson.id)) throw new Error(`Blockhaven ${versionJson.id} cannot join servers. It needs 2.6 or newer.`);
+  if (knowsServers(versionJson.id)) {
+    if (launcherDir) args.push(`--launcher-dir=${launcherDir}`);
+    if (server) {
+      args.push(`--server-address=${server.address}`, `--server-fingerprint=${server.fingerprint}`);
+      if (server.invite) args.push(`--server-invite=${server.invite}`);
+    }
+  }
   args.push(...splitArgs(profile.extraArgs));
 
   const env = { ...process.env };
@@ -171,4 +186,4 @@ function startGame(plan, { logFile, detached = false, onOutput } = {}) {
   return child;
 }
 
-module.exports = { buildLaunchPlan, startGame, splitArgs, expandArguments, substitute, resolveExecutable, DEFAULT_ARGUMENTS };
+module.exports = { knowsServers, buildLaunchPlan, startGame, splitArgs, expandArguments, substitute, resolveExecutable, DEFAULT_ARGUMENTS };
