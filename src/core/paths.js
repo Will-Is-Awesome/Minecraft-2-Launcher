@@ -8,6 +8,9 @@
 //   <home>/runtimes/<id>/           runtimes shared by game versions (e.g. electron-45.6.1-win32-x64)
 //   <home>/instances/<profileId>/   default game directory per installation
 //   <home>/logs/                    game logs
+//   <home>/identity.json            the player's key for servers (made and read by the game)
+//   <home>/servers.json             the servers the player knows (shared with the game)
+//   <home>/join-request.json        left by a game that wants to be restarted into a server
 const os = require('os');
 const path = require('path');
 
@@ -36,6 +39,8 @@ function createPaths(home = defaultHome()) {
     versions: path.join(home, 'versions'),
     instances: path.join(home, 'instances'),
     logs: path.join(home, 'logs'),
+    serversFile: path.join(home, 'servers.json'),
+    joinRequest: path.join(home, 'join-request.json'),
     versionDir: (id) => path.join(home, 'versions', safeSegment(id)),
     runtimes: path.join(home, 'runtimes'),
     runtimeDir: (id) => path.join(home, 'runtimes', safeSegment(id)),
