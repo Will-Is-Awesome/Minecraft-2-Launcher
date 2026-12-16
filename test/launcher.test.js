@@ -399,3 +399,29 @@ test('launch reaches the catalog only for mods, and at most once in 10 minutes w
   await waitForExit(l, (await l.launch(modded.id)).runId);
   assert.deepStrictEqual([refreshes, lastLaunched(l, modded.id)], [1, null]);
 });
+
+test('prepare readies an installation without starting the game (the Server app runs a server from it)', async () => {
+  const l = newLauncher();
+  const profile = l.profiles.create({ name: 'Server', version: 'latest-release' });
+  const gameDir = l.gameDir(profile.id);
+  const sampleMods = path.join(path.dirname(manifestPath), 'sample-mods');
+  for (const f of fs.readdirSync(sampleMods)) l.mods.install(gameDir, path.join(sampleMods, f));
+  const p = await l.prepare(profile.id);
+  assert.strictEqual(p.versionId, '0.2.0');
+  assert.strictEqual(p.gameDir, gameDir);
+  assert.strictEqual(p.versionDir, l.paths.versionDir('0.2.0'));
+  assert.ok(fs.existsSync(path.join(p.versionDir, 'version.json')), 'the version is installed');
+  assert.strictEqual(p.versionJson.id, '0.2.0');
+  assert.strictEqual(JSON.parse(fs.readFileSync(p.modsManifest, 'utf8')).mods.length, 3);
+  assert.strictEqual(p.profile.id, profile.id);
+  assert.deepStrictEqual(l.runningGames(), []);
+  assert.ok(!l.profiles.get(profile.id).lastPlayed, 'nothing was played');
+  // The launched version is recorded only when asked (a game or a server did start).
+  const { readModState } = require('../src/core/mod-match');
+  assert.strictEqual(readModState(gameDir).lastLaunchedVersion, null);
+  l.recordLaunched(gameDir, p.versionId);
+  assert.strictEqual(readModState(gameDir).lastLaunchedVersion, '0.2.0');
+  // Mod problems stop it as they stop a launch.
+  writeMod(path.join(gameDir, 'mods'), { id: 'future', gameVersions: '>=9.0.0' });
+  await assert.rejects(l.prepare(profile.id), (err) => err.code === 'MOD_ERRORS');
+});

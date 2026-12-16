@@ -77,7 +77,21 @@ class Profiles {
     this.paths = paths;
   }
 
-  list() {
+  /**
+   * The installations. Those the launcher keeps for servers (hidden: true, server: the server's
+   * fingerprint) are left out unless asked for: they are not the player's to pick or change.
+   */
+  list({ hidden = false } = {}) {
+    const all = this.all();
+    return hidden ? all : all.filter((p) => !p.hidden);
+  }
+
+  /** The installation kept for a server, or null. */
+  forServer(fingerprint) {
+    return this.all().find((p) => p.hidden && p.server === fingerprint) || null;
+  }
+
+  all() {
     const data = readJson(this.paths.profiles, null);
     if (!data || !Array.isArray(data.profiles)) {
       const profiles = defaultProfiles();
@@ -95,26 +109,28 @@ class Profiles {
   }
 
   select(id) {
-    this.get(id); // throws if missing
-    this._save({ profiles: this.list(), selected: id });
+    if (this.get(id).hidden) throw new Error('That installation cannot be selected');
+    this._save({ profiles: this.all(), selected: id });
   }
 
   get(id) {
-    const p = this.list().find((x) => x.id === id);
+    const p = this.all().find((x) => x.id === id);
     if (!p) throw new Error(`Installation not found: ${id}`);
     return p;
   }
 
   create(input = {}) {
-    const profiles = this.list();
+    const profiles = this.all();
     const p = sanitize(input, { ...structuredClone(PROFILE_DEFAULTS), id: newId(), created: new Date().toISOString(), lastPlayed: null });
+    // What an installation is for is set only when it is made.
+    if (input.hidden === true && typeof input.server === 'string') { p.hidden = true; p.server = input.server.slice(0, 64); }
     profiles.push(p);
     this._save({ profiles, selected: this.selectedId() });
     return p;
   }
 
   update(id, input) {
-    const profiles = this.list();
+    const profiles = this.all();
     const i = profiles.findIndex((x) => x.id === id);
     if (i < 0) throw new Error(`Installation not found: ${id}`);
     profiles[i] = sanitize(input, profiles[i]);
@@ -124,25 +140,26 @@ class Profiles {
 
   duplicate(id) {
     const src = this.get(id);
-    const { id: _id, builtin: _b, created: _c, lastPlayed: _l, ...rest } = src;
+    const { id: _id, builtin: _b, created: _c, lastPlayed: _l, hidden: _h, server: _s, ...rest } = src;
     return this.create({ ...rest, name: `${src.name} (copy)` });
   }
 
   remove(id) {
-    const profiles = this.list();
+    const profiles = this.all();
     const p = profiles.find((x) => x.id === id);
     if (!p) return;
     const rest = profiles.filter((x) => x.id !== id);
-    const selected = this.selectedId() === id ? (rest[0] && rest[0].id) || null : this.selectedId();
+    const shown = rest.filter((x) => !x.hidden);
+    const selected = this.selectedId() === id ? (shown[0] && shown[0].id) || null : this.selectedId();
     this._save({ profiles: rest, selected });
   }
 
   touch(id) {
-    const profiles = this.list();
+    const profiles = this.all();
     const p = profiles.find((x) => x.id === id);
     if (p) {
       p.lastPlayed = new Date().toISOString();
-      this._save({ profiles, selected: id });
+      this._save({ profiles, selected: p.hidden ? this.selectedId() : id });
     }
   }
 

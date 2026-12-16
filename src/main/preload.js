@@ -14,12 +14,13 @@ const METHODS = [
   'planModMatch', 'applyModMatch', 'updateProfileVersion',
   'browseCatalog', 'installCatalogMod', 'updateCatalogMods', 'installCatalogModpack', 'openExternal',
   'launch', 'stopGame', 'runningGames',
+  'listServers', 'addServer', 'removeServer', 'playServer', 'pendingJoinRequest',
   'checkGameUpdate', 'skipGameVersion', 'applyGameUpdate',
   'checkModUpdates', 'applyModUpdates', 'skipModUpdates',
   'launcherUpdateState', 'checkLauncherUpdate', 'downloadLauncherUpdate', 'installLauncherUpdate',
   'openPath', 'pickFolder', 'pickManifestFile',
 ];
-const EVENTS = ['progress', 'log', 'game', 'launcherUpdate'];
+const EVENTS = ['progress', 'log', 'game', 'launcherUpdate', 'joinRequest'];
 
 const api = {};
 for (const m of METHODS) api[m] = (...args) => ipcRenderer.invoke(`bh:${m}`, ...args);

@@ -8,7 +8,7 @@ for (const [name, call] of Object.entries(bhIpc)) {
   bh[name] = name === 'on' ? call : async (...args) => {
     const r = await call(...args);
     if (r.ok) return r.value;
-    throw Object.assign(new Error(r.error.message), { code: r.error.code, issues: r.error.issues, plan: r.error.plan, offer: r.error.offer });
+    throw Object.assign(new Error(r.error.message), r.error);
   };
 }
 
@@ -142,6 +142,7 @@ function showPage(name) {
   if (name === 'browse') renderBrowse();
   if (name === 'versions') renderVersions();
   if (name === 'installations') renderInstallations();
+  if (name === 'servers') renderServers();
   if (name === 'settings') renderSettings();
 }
 $$('.nav-item').forEach((b) => b.addEventListener('click', () => showPage(b.dataset.page)));
@@ -227,7 +228,7 @@ function renderRunning() {
   const card = $('#running-card');
   card.classList.toggle('hidden', state.running.length === 0);
   $('#running-list').replaceChildren(...state.running.map((r) => {
-    const p = state.profiles.find((x) => x.id === r.profileId);
+    const p = state.profiles.find((x) => x.id === r.profileId) || (state.servers || []).find((s) => s.profileId === r.profileId);
     return el('div', { class: 'running-row' },
       el('span', { class: 'tag ok' }, 'running'),
       el('span', { class: 'grow' }, `${p ? p.name : r.profileId} · ${r.versionId}`),
@@ -289,6 +290,86 @@ async function launchProfile(profileId, opts = {}) {
     await loadProfiles().catch(() => {});
     renderPlay();
   }
+}
+
+// ---------- servers ----------
+// The servers the player knows (the game's Multiplayer screen shows the same list). Play asks the
+// server what it runs, readies an installation of its own with exactly that, and starts the game on it.
+async function renderServers() {
+  const list = $('#server-list');
+  state.servers = await safe(() => bh.listServers()) || [];
+  if (!state.servers.length) {
+    list.replaceChildren(el('div', { class: 'empty' }, 'No servers yet. Paste the invite your host sent you above.'));
+    return;
+  }
+  list.replaceChildren(...state.servers.map((s) => {
+    const busy = state.serverBusy === s.fingerprint;
+    return el('div', { class: `row-item${state.serverBusy && !busy ? ' disabled' : ''}` },
+      blockEl('stone'),
+      el('div', { class: 'row-main' },
+        el('div', { class: 'row-title' }, s.name, s.hasInvite ? el('span', { class: 'tag', title: 'Your invite is used the first time you join' }, 'invited') : null),
+        el('div', { class: 'row-sub' }, busy ? (state.serverStatus || 'Asking the server what it runs…') : `${s.address} · ${s.last ? `last played ${timeAgo(new Date(s.last).toISOString())}` : 'not played yet'}`)),
+      el('div', { class: 'row-actions' },
+        el('button', { class: 'btn primary small', disabled: Boolean(state.serverBusy), onclick: () => playServer(s.fingerprint) }, busy ? 'Starting…' : 'Play'),
+        el('button', { class: 'btn small danger', disabled: Boolean(state.serverBusy), onclick: () => removeServer(s) }, 'Remove')));
+  }));
+}
+
+async function addServer() {
+  const box = $('#server-invite');
+  const text = box.value.trim();
+  if (!text) { toast('Paste the invite your host sent you.', 'error'); return; }
+  const fingerprint = await safe(() => bh.addServer(text));
+  if (!fingerprint) return;
+  box.value = '';
+  await renderServers();
+  toast('Server added. Press Play to join it.');
+}
+$('#server-add').addEventListener('click', addServer);
+$('#server-invite').addEventListener('keydown', (e) => { if (e.key === 'Enter') addServer(); });
+
+async function removeServer(s) {
+  const pick = await choice(`Remove ${s.name}?`, [
+    'It leaves this list and the game\'s Multiplayer screen.',
+    s.installed ? 'The installation the launcher kept for it (its mods and your settings for it) is deleted. Nothing changes on the server: your things there stay, and you can join again without a new invite.' : 'Nothing changes on the server.',
+  ], [{ label: 'Cancel', value: 'cancel' }, { label: 'Remove', value: 'ok', kind: 'danger' }]);
+  if (pick !== 'ok') return;
+  await safe(() => bh.removeServer(s.fingerprint));
+  renderServers();
+}
+
+async function playServer(fingerprint, opts = {}) {
+  if (state.serverBusy) { toast('Another server is being made ready. Try again in a moment.'); return; }
+  state.serverBusy = fingerprint;
+  state.serverStatus = null;
+  renderServers();
+  try {
+    const r = await bh.playServer(fingerprint, opts);
+    toast(`Starting Blockhaven ${r.versionId} on ${r.serverName}…`);
+  } catch (err) {
+    if (err.code === 'SERVER_MODS' && err.fileMods) {
+      // Mods the host added from files of their own: the player says yes once per file.
+      const pick = await choice(`Mods from ${err.serverName}`, [
+        `${err.serverName} runs mods that are not from the Blockhaven catalog. They come from the host's computer, and a mod can do anything the game can. Only allow them if you trust the host.`,
+        el('ul', {}, err.fileMods.map((m) => el('li', {}, `${m.name} ${m.version}`))),
+      ], [{ label: 'Cancel', value: 'cancel' }, { label: 'Allow and play', value: 'ok', kind: 'primary' }]);
+      // The yes is for the files shown here, by their hashes.
+      if (pick === 'ok') { state.serverBusy = null; return playServer(fingerprint, { ...opts, allowFileMods: [...(opts.allowFileMods || []), ...err.fileMods.map((m) => m.sha256)] }); }
+    } else toast(err.message, 'error');
+  } finally {
+    state.serverBusy = null;
+    state.serverStatus = null;
+    await loadVersions(false).catch(() => {});
+    if ($('#page-servers').classList.contains('active')) renderServers();
+  }
+}
+
+// A game asked to be started again in a server's setup.
+function joinRequested(fingerprint) {
+  if (!fingerprint) return;
+  showPage('servers');
+  toast('Starting the game again with what this server runs…');
+  playServer(fingerprint);
 }
 
 // ---------- installations ----------
@@ -1242,7 +1323,13 @@ bh.on('progress', (p) => {
   else state.installing.set(p.versionId, p);
   renderPlayButton();
   if ($('#page-versions').classList.contains('active')) renderVersions();
+  if (state.serverBusy && p.phase !== 'done') {
+    const pct = p.total ? ` ${Math.round(100 * (p.done || p.received || 0) / p.total)}%` : '';
+    state.serverStatus = `Getting Blockhaven ${p.versionId} ready…${pct}`;
+    if ($('#page-servers').classList.contains('active')) renderServers();
+  }
 });
+bh.on('joinRequest', ({ fingerprint }) => joinRequested(fingerprint));
 bh.on('log', appendLog);
 bh.on('game', async () => {
   state.running = await safe(() => bh.runningGames(), { quiet: true }) || [];
@@ -1260,6 +1347,7 @@ bh.on('game', async () => {
   renderPlay();
   launcherUpdate.state = await safe(() => bh.launcherUpdateState(), { quiet: true }) || null;
   renderLauncherUpdate();
+  joinRequested(await safe(() => bh.pendingJoinRequest(), { quiet: true }));
   // Ask about a new game version and mod updates shortly after start, then every few hours.
   setTimeout(() => checkAllUpdates(), 1500);
   setInterval(() => checkAllUpdates(), 6 * 60 * 60 * 1000);

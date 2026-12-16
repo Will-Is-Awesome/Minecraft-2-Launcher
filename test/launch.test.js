@@ -86,3 +86,29 @@ test('extractZip restores safe symlinks and rejects escaping ones', { skip: proc
   execFileSync('zip', ['-qry', badZip, '.'], { cwd: bad });
   assert.throws(() => extractZip(badZip, tmpDir()), /Unsafe symlink/);
 });
+
+const planFor = (id, extra = {}) => buildLaunchPlan({
+  versionJson: { id, launch: { executable: 'game' } }, versionDir: '/v', gameDir: '/g',
+  profile: { resolution: { width: 1, height: 1, fullscreen: false }, memoryMb: 1, extraArgs: '--mine' },
+  settings: { playerName: 'P' }, launcherVersion: '0', ...extra,
+});
+
+test('a 2.6 game is told where the launcher keeps its data; older games get nothing new', () => {
+  for (const id of ['2.6.0', '2.6.0-snapshot.1', '3.0.0']) assert.ok(planFor(id, { launcherDir: '/home/l' }).args.includes('--launcher-dir=/home/l'), id);
+  for (const id of ['2.5.3', '2.4.0', '0.1.0', 'dev-build']) assert.ok(!planFor(id, { launcherDir: '/home/l' }).args.some((a) => a.startsWith('--launcher-dir')), id);
+  assert.ok(!planFor('2.6.0').args.some((a) => a.startsWith('--launcher-dir')), 'no folder given, nothing passed');
+  // A version's own template can name it too.
+  const own = buildLaunchPlan({
+    versionJson: { id: '2.6.0', launch: { executable: 'game', arguments: ['--where', '${launcher_dir}'] } }, versionDir: '/v', gameDir: '/g',
+    profile: { resolution: { width: 1, height: 1, fullscreen: false }, memoryMb: 1, extraArgs: '' }, settings: { playerName: 'P' }, launcherVersion: '0', launcherDir: '/home/l',
+  });
+  assert.deepStrictEqual(own.args.slice(0, 2), ['--where', '/home/l']);
+});
+
+test('a game started for a server is told which one, before the installation\'s own arguments', () => {
+  const server = { address: 'sam.example:47474', fingerprint: 'bh-' + 'a'.repeat(26), invite: 'bh-invite:abc' };
+  const args = planFor('2.6.0', { launcherDir: '/l', server }).args;
+  assert.deepStrictEqual(args.slice(-5), ['--launcher-dir=/l', '--server-address=sam.example:47474', `--server-fingerprint=${server.fingerprint}`, '--server-invite=bh-invite:abc', '--mine']);
+  assert.ok(!planFor('2.6.0', { launcherDir: '/l', server: { ...server, invite: null } }).args.some((a) => a.startsWith('--server-invite')));
+  assert.throws(() => planFor('2.5.3', { server }), /cannot join servers/);
+});
