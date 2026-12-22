@@ -17,6 +17,7 @@
         </div>
       </div>
       <button class="nav-item active" data-page="play"><span class="nav-ico">▶</span>Play</button>
+      <button class="nav-item" data-page="servers"><span class="nav-ico">⇄</span>Servers</button>
       <button class="nav-item" data-page="installations"><span class="nav-ico">▤</span>Installations</button>
       <button class="nav-item" data-page="mods"><span class="nav-ico">✦</span>Mods</button>
       <button class="nav-item" data-page="browse"><span class="nav-ico">⌕</span>Browse</button>
@@ -75,6 +76,19 @@
             <label class="check"><input type="checkbox" id="play-safe-mode"> Safe mode (no mods)</label>
           </div>
         </div>
+      </section>
+
+      <!-- SERVERS -->
+      <section class="page" id="page-servers">
+        <header class="page-head">
+          <h2>Servers</h2>
+          <div class="grow"></div>
+          <input type="text" id="server-invite" placeholder="Paste an invite from your host (bh-invite:…)" spellcheck="false" autocomplete="off" style="flex: 2; min-width: 280px;">
+          <button class="btn primary" id="server-add">Add server</button>
+        </header>
+        <div class="banner hidden" id="server-banner"></div>
+        <div class="list" id="server-list"><div class="empty">Loading…</div></div>
+        <p class="muted small">Play gets the game version and mods a server runs, in an installation of its own, and starts the game on it. Your own installations are not changed.</p>
       </section>
 
       <!-- INSTALLATIONS -->
