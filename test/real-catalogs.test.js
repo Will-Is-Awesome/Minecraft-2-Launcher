@@ -18,11 +18,13 @@ const skip = !(MODS_REPO && PACKS_REPO) && 'set BLOCKHAVEN_MODS_REPO and BLOCKHA
 const GAME_VERSIONS = [
   { id: '2.4.0', modApi: '1.2.0', date: '2026-12-05' },
   { id: '2.5.0-snapshot.7', modApi: '1.3.0', date: '2026-12-08', type: 'snapshot' },
+  { id: '2.5.3', modApi: '1.4.0', date: '2026-12-09' },
+  { id: '2.6.0', modApi: '2.0.0', date: '2026-12-22' },
 ];
 
 function writeVersionSource() {
   const dir = tmpDir('bh-versions-');
-  const manifest = { schemaVersion: 1, latest: { release: '2.4.0', snapshot: '2.5.0-snapshot.7' }, versions: [] };
+  const manifest = { schemaVersion: 1, latest: { release: '2.6.0', snapshot: '2.5.0-snapshot.7' }, versions: [] };
   for (const v of GAME_VERSIONS) {
     const type = v.type || 'release';
     const releaseTime = new Date(v.date).toISOString();
@@ -143,4 +145,25 @@ test('a single catalog mod (lift_blocks) follows the game version on its own ins
   assert.deepStrictEqual(down.match, { changed: [{ id: 'lift_blocks', name, kind: 'mod', from: '2.0.0', to: '1.0.0' }], disabled: [], enabled: [] });
   assert.deepStrictEqual(modsIn(l, id), [{ id: 'lift_blocks', version: '1.0.0', enabled: true }]);
   assert.deepStrictEqual(await errorsFor(l, id), []);
+});
+
+test('haven_unbound on game 2.5.3 keeps its 2.1 mods, and moves to 3.0.0 with game 2.6.0', { skip }, async () => {
+  const l = newLauncher();
+  const { id } = l.profiles.create({ name: 'Haven', version: '2.5.3' });
+  await l.installCatalogModpack('haven_unbound', { profileId: id });
+  assert.strictEqual(l.modpacks.installed(l.gameDir(id)).version, '2.1.1');
+  assert.ok(modsIn(l, id).every((m) => m.version.startsWith('2.')), 'nothing made for 2.6 on 2.5.3');
+  assert.deepStrictEqual((await l.planModMatch(id)).changes, [], 'and no update to it is offered there');
+
+  const up = await l.updateProfileVersion(id, '2.6.0');
+  assert.deepStrictEqual(up.match.changed, [{ id: 'haven_unbound', name: 'Haven Unbound', kind: 'pack', from: '2.1.1', to: '3.0.0' }]);
+  assertAllAt(modsIn(l, id), '3.0.0');
+  assert.deepStrictEqual(await errorsFor(l, id), []);
+
+  const { id: single } = l.profiles.create({ name: 'Rig', version: '2.5.3' });
+  await l.installCatalogMod(single, 'brassworks'); // needs Deepvein Ores
+  await l.updateProfileVersion(single, '2.6.0');
+  assert.deepStrictEqual(modsIn(l, single).map((m) => [m.id, m.version, m.enabled]).sort(),
+    [['brassworks', '3.0.0', true], ['deepvein_ores', '3.0.0', true]]);
+  assert.deepStrictEqual(await errorsFor(l, single), []);
 });
